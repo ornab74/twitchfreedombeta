@@ -23,7 +23,7 @@ jobs:
           - os: windows-2025
             platform: windows
             artifact: TwitchFreedom-Windows-x64
-          - os: macos-14
+          - os: macos-15
             platform: macos
             artifact: TwitchFreedom-macOS
           - os: ubuntu-24.04
@@ -201,7 +201,7 @@ jobs:
           retention-days: 14
 
   ios:
-    runs-on: macos-14
+    runs-on: macos-15
     timeout-minutes: 75
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
