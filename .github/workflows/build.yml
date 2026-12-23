@@ -36,6 +36,23 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Ensure Windows ZIP extraction tool
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          if (-not (Get-Command unzip -ErrorAction SilentlyContinue)) {
+            choco install unzip --version=6.0.0.20250209 --yes --no-progress
+            if ($LASTEXITCODE -ne 0) { throw "unzip installation failed" }
+            $bin = Join-Path $env:ChocolateyInstall 'bin'
+            $env:Path = "$bin;$env:Path"
+            $bin | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          }
+          Get-Command unzip -ErrorAction Stop
+      - name: Verify unzip in Flutter setup shell
+        if: runner.os == 'Windows'
+        shell: bash
+        run: command -v unzip
+
       - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2
         with:
           channel: stable
