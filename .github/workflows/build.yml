@@ -23,9 +23,6 @@ jobs:
           - os: windows-2025
             platform: windows
             artifact: TwitchFreedom-Windows-x64
-          - os: macos-15
-            platform: macos
-            artifact: TwitchFreedom-macOS
           - os: ubuntu-24.04
             platform: linux
             artifact: TwitchFreedom-Linux-x64
