@@ -26,6 +26,9 @@ jobs:
           - os: ubuntu-24.04
             platform: linux
             artifact: TwitchFreedom-Linux-x64
+          - os: ubuntu-22.04
+            platform: linux
+            artifact: TwitchFreedom-Linux-x64-Compatible
     runs-on: ${{ matrix.os }}
     timeout-minutes: 75
     steps:
@@ -105,6 +108,38 @@ jobs:
         run: |
           ditto -c -k --sequesterRsrc --keepParent build/macos/Build/Products/Release/twitch_freedom_ultra.app "${{ matrix.artifact }}.zip"
           shasum -a 256 "${{ matrix.artifact }}.zip" > "${{ matrix.artifact }}.sha256"
+
+      - name: Verify Debian 12 ABI compatibility
+        if: matrix.artifact == 'TwitchFreedom-Linux-x64-Compatible'
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import pathlib, re, subprocess
+          root = pathlib.Path('build/linux/x64/release/bundle')
+          limits = {'GLIBC': (2, 36), 'GLIBCXX': (3, 4, 30)}
+          failures = []
+          count = 0
+          for path in root.rglob('*'):
+              if not path.is_file():
+                  continue
+              with path.open('rb') as f:
+                  if f.read(4) != b'\x7fELF':
+                      continue
+              count += 1
+              info = subprocess.check_output(['readelf', '--version-info', str(path)], text=True)
+              needs = info.split('Version needs section', 1)
+              if len(needs) < 2:
+                  continue
+              for family, version in re.findall(r'Name: (GLIBCXX|GLIBC)_([0-9.]+)', needs[1]):
+                  if tuple(map(int, version.split('.'))) > limits[family]:
+                      failures.append(f'{path}: {family}_{version}')
+          if not count:
+              raise SystemExit('No ELF binaries inspected')
+          if failures:
+              raise SystemExit('Incompatible ABI requirements:\n' + '\n'.join(failures))
+          print(f'Checked {count} ELF binaries against Debian 12 ABI limits')
+          PY
 
       - name: Package Linux
         if: runner.os == 'Linux'
