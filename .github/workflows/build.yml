@@ -26,9 +26,6 @@ jobs:
           - os: ubuntu-24.04
             platform: linux
             artifact: TwitchFreedom-Linux-x64
-          - os: ubuntu-22.04
-            platform: linux
-            artifact: TwitchFreedom-Linux-x64-Compatible
     runs-on: ${{ matrix.os }}
     timeout-minutes: 75
     steps:
@@ -109,8 +106,58 @@ jobs:
           ditto -c -k --sequesterRsrc --keepParent build/macos/Build/Products/Release/twitch_freedom_ultra.app "${{ matrix.artifact }}.zip"
           shasum -a 256 "${{ matrix.artifact }}.zip" > "${{ matrix.artifact }}.sha256"
 
+      - name: Package Linux
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          tar -C build/linux/x64/release/bundle -czf "${{ matrix.artifact }}.tar.gz" .
+          sha256sum "${{ matrix.artifact }}.tar.gz" > "${{ matrix.artifact }}.sha256"
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: ${{ matrix.artifact }}
+          path: |
+            ${{ matrix.artifact }}.*
+          if-no-files-found: error
+          retention-days: 14
+
+  debian12:
+    runs-on: ubuntu-24.04
+    container: debian:12
+    defaults:
+      run:
+        shell: bash
+    timeout-minutes: 75
+    steps:
+      - name: Install Debian 12 native toolchain
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends git ca-certificates curl unzip xz-utils zip \
+            python3 binutils build-essential clang cmake ninja-build pkg-config \
+            libgtk-3-dev liblzma-dev libmpv-dev mpv ffmpeg libsecret-1-dev \
+            libjsoncpp-dev espeak-ng pulseaudio-utils libgl1-mesa-dri xvfb xauth dbus-x11
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          getconf GNU_LIBC_VERSION
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2
+        with:
+          channel: stable
+          flutter-version: 3.44.0
+          cache: false
+      - name: Clean build and test natively
+        run: |
+          flutter clean
+          flutter create --platforms=linux --org com.ornab74 .
+          dart run tool/configure_generated_platforms.dart
+          flutter pub get
+          dart run tool/verify_resolved_packages.dart
+          bash tool/verify_linux_ready.sh
+          flutter analyze --no-fatal-infos
+          flutter test
+          flutter build linux --release
       - name: Verify Debian 12 ABI compatibility
-        if: matrix.artifact == 'TwitchFreedom-Linux-x64-Compatible'
         shell: bash
         run: |
           set -euo pipefail
@@ -141,18 +188,31 @@ jobs:
           print(f'Checked {count} ELF binaries against Debian 12 ABI limits')
           PY
 
-      - name: Package Linux
-        if: runner.os == 'Linux'
-        shell: bash
+      - name: Package and verify exact archive on Debian 12
         run: |
-          tar -C build/linux/x64/release/bundle -czf "${{ matrix.artifact }}.tar.gz" .
-          sha256sum "${{ matrix.artifact }}.tar.gz" > "${{ matrix.artifact }}.sha256"
-
+          set -euo pipefail
+          name=TwitchFreedom-Linux-x64-Debian12
+          tar -C build/linux/x64/release/bundle -czf "$name.tar.gz" .
+          sha256sum "$name.tar.gz" > "$name.sha256"
+          sha256sum -c "$name.sha256"
+          tmp="$(mktemp -d)"
+          tar -xzf "$name.tar.gz" -C "$tmp"
+          test -x "$tmp/twitch_freedom_ultra"
+          ldd "$tmp/twitch_freedom_ultra" > "$tmp/linker.txt" 2>&1
+          cat "$tmp/linker.txt"
+          if grep -E 'not found|undefined symbol' "$tmp/linker.txt"; then exit 1; fi
+          for so in "$tmp"/lib/*.so; do
+            ldd "$so" > "$tmp/linker.txt" 2>&1
+            if grep -E 'not found|undefined symbol' "$tmp/linker.txt"; then cat "$tmp/linker.txt"; exit 1; fi
+          done
+          sha256sum "$tmp/twitch_freedom_ultra" "$tmp/lib/libflutter_secure_storage_linux_plugin.so" | sed "s|$tmp/||" > "$name.files.sha256"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: ${{ matrix.artifact }}
+          name: TwitchFreedom-Linux-x64-Debian12
           path: |
-            ${{ matrix.artifact }}.*
+            TwitchFreedom-Linux-x64-Debian12.tar.gz
+            TwitchFreedom-Linux-x64-Debian12.sha256
+            TwitchFreedom-Linux-x64-Debian12.files.sha256
           if-no-files-found: error
           retention-days: 14
 
@@ -270,7 +330,7 @@ jobs:
 
   release-policy:
     runs-on: ubuntu-24.04
-    needs: [desktop, android, ios]
+    needs: [desktop, debian12, android, ios]
     steps:
       - run: |
           echo "Unsigned technical artifacts built."
