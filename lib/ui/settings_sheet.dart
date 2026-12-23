@@ -1,18 +1,16 @@
 import 'dart:async';
 import 'dart:io';
 
-import 'package:file_selector/file_selector.dart';
 import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher.dart';
 
-import '../core/app_config.dart';
 import '../core/models.dart';
-import '../core/pulse_scheduler.dart';
 import '../core/result.dart';
 import '../state/app_controller.dart';
 import '../twitch/twitch_auth.dart';
 import 'theme.dart';
 import 'widgets/glass_panel.dart';
+import 'widgets/voice_settings_panel.dart';
 
 Future<void> showSettingsSheet(BuildContext context, AppController controller) {
   return showModalBottomSheet<void>(
@@ -264,7 +262,7 @@ final class _SettingsSheetState extends State<SettingsSheet> {
                       icon: Icons.travel_explore_rounded,
                       title: 'Text-only discovery preferences',
                       subtitle:
-                          'Helix supplies candidates; deterministic scoring and optional local Gemma reranking never load thumbnails.',
+                          'Helix supplies candidates and deterministic preference scoring without loading thumbnails.',
                       child: Column(
                         children: <Widget>[
                           TextField(
@@ -433,285 +431,7 @@ final class _SettingsSheetState extends State<SettingsSheet> {
                         ],
                       ),
                     ),
-                    _Section(
-                      icon: Icons.auto_awesome_rounded,
-                      title: 'Local Gemma agents',
-                      subtitle:
-                          'All generated content stays private, is never auto-posted, and remains visibly labeled as AI.',
-                      child: Column(
-                        children: <Widget>[
-                          _Switch(
-                            'Master AI switch',
-                            'No model loads or runs while disabled.',
-                            _draft.ai.enabled,
-                            (bool value) =>
-                                _setAi(_draft.ai.copyWith(enabled: value)),
-                          ),
-                          _Switch(
-                            'Mood coloring',
-                            'Batch-labels mood; the theme controls colors, not model output.',
-                            _draft.ai.moodColoring,
-                            (bool value) =>
-                                _setAi(_draft.ai.copyWith(moodColoring: value)),
-                          ),
-                          DropdownButtonFormField<ProtectiveMode>(
-                            initialValue: _draft.ai.protectiveMode,
-                            decoration: const InputDecoration(
-                              labelText: 'Protective Mirror',
-                              prefixIcon: Icon(Icons.health_and_safety_rounded),
-                            ),
-                            items: ProtectiveMode.values
-                                .map(
-                                  (ProtectiveMode value) => DropdownMenuItem(
-                                    value: value,
-                                    child: Text(_protectiveName(value)),
-                                  ),
-                                )
-                                .toList(growable: false),
-                            onChanged: (ProtectiveMode? value) => _setAi(
-                              _draft.ai.copyWith(
-                                protectiveMode:
-                                    value ?? _draft.ai.protectiveMode,
-                              ),
-                            ),
-                          ),
-                          _Switch(
-                            'Joke mode',
-                            'Private playful commentary with no autonomous chat posting.',
-                            _draft.ai.jokeMode,
-                            (bool value) =>
-                                _setAi(_draft.ai.copyWith(jokeMode: value)),
-                          ),
-                          _Switch(
-                            'Technical companion',
-                            'Explains science and technical concepts found in current context.',
-                            _draft.ai.technicalCompanion,
-                            (bool value) => _setAi(
-                              _draft.ai.copyWith(technicalCompanion: value),
-                            ),
-                          ),
-                          _Switch(
-                            'Calming response composer',
-                            'Offers de-escalation choices without pretending certainty about intent.',
-                            _draft.ai.calmingComposer,
-                            (bool value) => _setAi(
-                              _draft.ai.copyWith(calmingComposer: value),
-                            ),
-                          ),
-                          _Switch(
-                            'Speech context',
-                            'Uses low-cost Moonshine Tiny locally for occasional AI context; raw audio is removed.',
-                            _draft.ai.speechContext,
-                            (bool value) => _setAi(
-                              _draft.ai.copyWith(speechContext: value),
-                            ),
-                          ),
-                          _Switch(
-                            'Local closed captions',
-                            'Continuously shows low-cost Moonshine Tiny transcripts over the player.',
-                            _draft.ai.closedCaptions,
-                            (bool value) => _setAi(
-                              _draft.ai.copyWith(closedCaptions: value),
-                            ),
-                          ),
-                          _Switch(
-                            'Store encrypted transcripts',
-                            'Keeps caption text as encrypted, expiring SQLite records; raw audio is never retained.',
-                            _draft.ai.retainTranscripts,
-                            (bool value) => _setAi(
-                              _draft.ai.copyWith(retainTranscripts: value),
-                            ),
-                          ),
-                          _Switch(
-                            'Encrypted channel memory',
-                            'Stores approved derived context per channel; can be deleted independently.',
-                            _draft.ai.memoryEnabled,
-                            (bool value) => _setAi(
-                              _draft.ai.copyWith(memoryEnabled: value),
-                            ),
-                          ),
-                          const SizedBox(height: 8),
-                          DropdownButtonFormField<AiBackend>(
-                            initialValue: _draft.ai.backend,
-                            decoration: const InputDecoration(
-                              labelText: 'Inference backend',
-                              prefixIcon: Icon(Icons.memory_rounded),
-                            ),
-                            items: AiBackend.values
-                                .map(
-                                  (AiBackend value) => DropdownMenuItem(
-                                    value: value,
-                                    child: Text(_backendName(value)),
-                                  ),
-                                )
-                                .toList(growable: false),
-                            onChanged: (AiBackend? value) => _setAi(
-                              _draft.ai.copyWith(
-                                backend: value ?? _draft.ai.backend,
-                              ),
-                            ),
-                          ),
-                          const SizedBox(height: 12),
-                          Material(
-                            type: MaterialType.transparency,
-                            child: ListTile(
-                              contentPadding: EdgeInsets.zero,
-                              leading: const Icon(Icons.folder_rounded),
-                              title: const Text('Gemma model file'),
-                              subtitle: Text(
-                                _draft.ai.modelDirectory.isEmpty
-                                    ? 'Default private application model'
-                                    : _draft.ai.modelDirectory,
-                                maxLines: 2,
-                                overflow: TextOverflow.ellipsis,
-                              ),
-                              trailing: OutlinedButton.icon(
-                                onPressed: widget.controller.busy
-                                    ? null
-                                    : _chooseGemmaDirectory,
-                                icon: const Icon(Icons.folder_open_rounded),
-                                label: const Text('Choose'),
-                              ),
-                            ),
-                          ),
-                          _Switch(
-                            'Load selected model after unlock',
-                            'Automatically verifies the persisted directory and loads Gemma only after the vault unlocks.',
-                            _draft.ai.autoLoadModel,
-                            (bool value) => _setAi(
-                              _draft.ai.copyWith(autoLoadModel: value),
-                            ),
-                          ),
-                          const SizedBox(height: 14),
-                          Wrap(
-                            spacing: 10,
-                            runSpacing: 10,
-                            children: <Widget>[
-                              FilledButton.tonalIcon(
-                                onPressed: _draft.ai.enabled
-                                    ? widget.controller.installAndLoadGemma
-                                    : null,
-                                icon: const Icon(
-                                  Icons.download_for_offline_rounded,
-                                ),
-                                label: const Text(
-                                  'Install verified Gemma 4 E2B',
-                                ),
-                              ),
-                              OutlinedButton.icon(
-                                onPressed: _draft.ai.enabled
-                                    ? widget.controller.installMoonshine
-                                    : null,
-                                icon: const Icon(Icons.hearing_rounded),
-                                label: const Text(
-                                  'Install Moonshine speech pack',
-                                ),
-                              ),
-                              OutlinedButton.icon(
-                                onPressed: _draft.ai.enabled
-                                    ? widget.controller.runAiBatchNow
-                                    : null,
-                                icon: const Icon(Icons.bolt_rounded),
-                                label: const Text('Run batch now'),
-                              ),
-                            ],
-                          ),
-                          const SizedBox(height: 8),
-                          Text(
-                            'Gemma: ${widget.controller.gemma.current.message.isEmpty ? (widget.controller.gemma.current.loaded ? 'ready' : 'not loaded') : widget.controller.gemma.current.message}',
-                            style: Theme.of(context).textTheme.bodySmall,
-                          ),
-                          Text(
-                            'Speech: ${widget.controller.speechState.message}',
-                            style: Theme.of(context).textTheme.bodySmall,
-                          ),
-                          if (widget.controller.speechState.busy)
-                            Padding(
-                              padding: const EdgeInsets.only(top: 8),
-                              child: LinearProgressIndicator(
-                                value:
-                                    widget.controller.speechState.progress >
-                                            0 &&
-                                        widget.controller.speechState.progress <
-                                            1
-                                    ? widget.controller.speechState.progress
-                                    : null,
-                              ),
-                            ),
-                        ],
-                      ),
-                    ),
-                    _Section(
-                      icon: Icons.psychology_alt_rounded,
-                      title: 'AI timing and safety',
-                      subtitle:
-                          'Batching lowers resource use and reduces snap judgments from isolated messages.',
-                      child: Column(
-                        children: <Widget>[
-                          Material(
-                            type: MaterialType.transparency,
-                            child: ListTile(
-                              contentPadding: EdgeInsets.zero,
-                              title: Text(
-                                'Batch interval: ${_draft.ai.batchMinutes} minutes',
-                              ),
-                              subtitle: Slider(
-                                value: _draft.ai.batchMinutes.toDouble(),
-                                min: 5,
-                                max: 10,
-                                divisions: 5,
-                                label: '${_draft.ai.batchMinutes}',
-                                onChanged: (double value) => _setAi(
-                                  _draft.ai.copyWith(
-                                    batchMinutes: value.round(),
-                                  ),
-                                ),
-                              ),
-                            ),
-                          ),
-                          Material(
-                            type: MaterialType.transparency,
-                            child: ListTile(
-                              contentPadding: EdgeInsets.zero,
-                              title: Text(
-                                'Protective sensitivity: ${(_draft.ai.safetySensitivity * 100).round()}%',
-                              ),
-                              subtitle: Slider(
-                                value: _draft.ai.safetySensitivity,
-                                min: .45,
-                                max: .95,
-                                divisions: 10,
-                                label:
-                                    '${(_draft.ai.safetySensitivity * 100).round()}%',
-                                onChanged: (double value) => _setAi(
-                                  _draft.ai.copyWith(safetySensitivity: value),
-                                ),
-                              ),
-                            ),
-                          ),
-                          ValueListenableBuilder<PulseSnapshot?>(
-                            valueListenable:
-                                widget.controller.schedulerTelemetry,
-                            builder: (BuildContext context, snapshot, _) {
-                              if (snapshot == null)
-                                return const SizedBox.shrink();
-                              return ListTile(
-                                contentPadding: EdgeInsets.zero,
-                                leading: const Icon(Icons.hub_rounded),
-                                title: const Text(
-                                  'PulseMesh adaptive scheduler',
-                                ),
-                                subtitle: Text(
-                                  '${snapshot.running} running • ${snapshot.queued} queued • '
-                                  '${snapshot.credits.round()} resource credits • '
-                                  '${snapshot.signals.chatMessagesPerMinute} chat msg/min',
-                                ),
-                              );
-                            },
-                          ),
-                        ],
-                      ),
-                    ),
+                    VoiceSettingsPanel(controller: widget.controller),
                     _Section(
                       icon: Icons.lock_clock_rounded,
                       title: 'Privacy and lock behavior',
@@ -756,11 +476,6 @@ final class _SettingsSheetState extends State<SettingsSheet> {
                                 onPressed: _rotateDataKey,
                                 icon: const Icon(Icons.rotate_right_rounded),
                                 label: const Text('Rotate data key'),
-                              ),
-                              OutlinedButton.icon(
-                                onPressed: _clearSelectedChannelMemory,
-                                icon: const Icon(Icons.delete_sweep_rounded),
-                                label: const Text('Delete channel AI memory'),
                               ),
                               OutlinedButton.icon(
                                 onPressed: _showDiagnostics,
@@ -821,7 +536,6 @@ final class _SettingsSheetState extends State<SettingsSheet> {
   }
 
   void _change(AppPreferences value) => setState(() => _draft = value);
-  void _setAi(AiFeatureSettings value) => _change(_draft.copyWith(ai: value));
   void _setDiscovery(DiscoveryPreference value) =>
       _change(_draft.copyWith(discovery: value));
 
@@ -839,50 +553,16 @@ final class _SettingsSheetState extends State<SettingsSheet> {
     if (mounted) Navigator.pop(context);
   }
 
-  Future<void> _chooseGemmaDirectory() async {
-    final path = await _chooseGemmaModelPath();
-    if (path == null || !mounted) return;
-    // Keep the actual file in preferences so the selection survives restart.
-    _setAi(_draft.ai.copyWith(modelDirectory: path));
-    await widget.controller.updatePreferences(_draft);
-    final result = await widget.controller.configureGemmaModelDirectory(path);
-    if (!mounted) return;
-    switch (result) {
-      case AppSuccess<File>():
-        _snack('Gemma model directory saved and SHA-256 verified.');
-      case AppError<File>(:final error):
-        _snack(
-          error.code == 'model_missing'
-              ? 'Directory saved. Place ${AppConfig.gemmaModelName} there or use Install.'
-              : error.message,
-        );
-    }
-  }
-
-  Future<String?> _chooseGemmaModelPath() async {
-    final configured = _draft.ai.modelDirectory.trim();
-    final initialDirectory = configured.toLowerCase().endsWith('.litertlm')
-        ? Directory(configured).parent.path
-        : configured;
-    final result = await openFile(
-      acceptedTypeGroups: <XTypeGroup>[
-        const XTypeGroup(
-          label: 'LiteRT-LM model',
-          extensions: <String>['litertlm'],
-        ),
-      ],
-      initialDirectory: initialDirectory.isEmpty ? null : initialDirectory,
-    );
-    return result?.path;
-  }
-
   Future<void> _saveTwitchApp() async {
     setState(() => _saving = true);
     try {
+      final existing = await widget.controller.auth.credentials();
       await widget.controller.auth.saveCredentials(
         TwitchAppCredentials(
           clientId: _clientId.text.trim(),
-          clientSecret: _clientSecret.text.trim(),
+          clientSecret: _clientSecret.text.trim().isEmpty
+              ? existing?.clientSecret ?? ''
+              : _clientSecret.text.trim(),
         ),
       );
       if (mounted)
@@ -950,6 +630,7 @@ final class _SettingsSheetState extends State<SettingsSheet> {
 
   Future<void> _clearAuthorization() async {
     _pollCancelled = true;
+    await widget.controller.disconnectChat();
     await widget.controller.auth.clearAuthorization();
     if (mounted)
       setState(() {
@@ -1035,16 +716,6 @@ final class _SettingsSheetState extends State<SettingsSheet> {
     } else if (result is AppError<int>) {
       _snack(result.error.message);
     }
-  }
-
-  Future<void> _clearSelectedChannelMemory() async {
-    final channel = widget.controller.selected?.channel;
-    if (channel == null) {
-      _snack('Select a channel first.');
-      return;
-    }
-    await widget.controller.memory.deleteChannel(channel);
-    if (mounted) _snack('Deleted encrypted AI memory for #$channel.');
   }
 
   Future<void> _showDiagnostics() async {
@@ -1244,19 +915,4 @@ String _themeName(ThemeProfile value) => switch (value) {
   ThemeProfile.royalAmethyst => 'Royal Amethyst',
   ThemeProfile.copperSteampunk => 'Copper Steampunk',
   ThemeProfile.sakuraNight => 'Sakura Night',
-};
-
-String _protectiveName(ProtectiveMode value) => switch (value) {
-  ProtectiveMode.raw => 'Raw chat',
-  ProtectiveMode.dim => 'Dim potentially harmful messages',
-  ProtectiveMode.blur => 'Blur until revealed',
-  ProtectiveMode.mirror => 'Protective Mirror paraphrase',
-  ProtectiveMode.hideHighConfidence => 'Hide high-confidence abuse',
-};
-
-String _backendName(AiBackend value) => switch (value) {
-  AiBackend.gpuFirst => 'GPU first, CPU fallback',
-  AiBackend.gpuOnly => 'GPU only',
-  AiBackend.cpuOnly => 'CPU only',
-  AiBackend.npu => 'NPU when supported',
 };

@@ -1,6 +1,20 @@
 # Changelog
 
-## Unreleased
+## 0.3.0+3 — Studio implementation (draft)
+
+- Removed Gemma, Moonshine and local LLM orchestration, model downloads and onboarding. Legacy saved records remain readable.
+- Added installed-system-voice TTS, an explicit microphone activity gate, interruption recovery, bounded queues and same-user message grouping with a maximum wait.
+- Added native chat cards/compact/overlay layouts, validated Twitch emotes and bounded image caching.
+- Added a streaming workspace, encrypted settings, battery telemetry, scene previews and desktop FFmpeg capture with at most two local outputs.
+- Added five-source cloud ingest, FFmpeg composition and up to ten outputs, with scoped tokens and encrypted destination storage.
+- Added privately paired, authenticated Twitch chat control with per-command role checks, expiry and persisted replay counters.
+- Added session/account fences for asynchronous chat and control actions, durable pairing revocation, and immediate dismissal of sensitive dialogs when locking.
+- Added opt-in Clef-omni clip review, local audio health observations and bounded optional normalization.
+- Added single-instance and split control/media Docker configurations, mutual TLS and an optional required-post-quantum cloudflared tunnel.
+- Documented the native mobile encoder, same-phone multicamera, automatic person segmentation, additional chat providers and continuous monitoring work that remains.
+- Added a roadmap with 28 proposed features and eight working names.
+
+## Earlier unreleased Linux work
 
 - Split Linux UI, media, and AI acceleration policies so unsupported video/compute backends are never coupled to Flutter rendering.
 - Kept Crostini on the responsive X11 path after native Wayland stalled in device testing, and added a render-node-aware CPU fallback.

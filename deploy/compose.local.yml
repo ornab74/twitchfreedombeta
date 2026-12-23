@@ -1,0 +1,4 @@
+# Loopback-only diagnostics. The base deployment publishes no host ports.
+services:
+  api:
+    ports: ["127.0.0.1:8090:8090"]

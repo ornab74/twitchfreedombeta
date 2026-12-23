@@ -1,0 +1,5 @@
+**
+!cloud/
+!cloud/requirements.txt
+!cloud/studio/
+!cloud/studio/*.py

@@ -324,14 +324,6 @@ final class _PlayerPanelState extends State<PlayerPanel> {
                               channel: playback.channel,
                               playing: playback.playing,
                             ),
-                          Positioned(
-                            left: 30,
-                            right: 30,
-                            bottom: 82,
-                            child: _ClosedCaptionOverlay(
-                              controller: controller,
-                            ),
-                          ),
                           Positioned.fill(
                             child: _OverlayControls(
                               controller: controller,
@@ -791,15 +783,6 @@ final class _FullscreenPlaybackSurfaceState
                     title: 'Playback ended',
                     subtitle: 'Press Escape to return.',
                   ),
-                Positioned(
-                  left: 30,
-                  right: 30,
-                  bottom: 104,
-                  child: SafeArea(
-                    top: false,
-                    child: _ClosedCaptionOverlay(controller: widget.controller),
-                  ),
-                ),
                 Positioned.fill(
                   child: SafeArea(
                     top: false,
@@ -881,59 +864,6 @@ final class _ResizeStableVideoSurfaceState
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
-}
-
-final class _ClosedCaptionOverlay extends StatelessWidget {
-  const _ClosedCaptionOverlay({required this.controller});
-
-  final AppController controller;
-
-  @override
-  Widget build(BuildContext context) => ValueListenableBuilder<int>(
-    valueListenable: controller.aiRevision,
-    builder: (BuildContext context, int revision, Widget? child) {
-      final enabled = controller.preferences.ai.closedCaptions;
-      final text = controller.speechText.trim();
-      if (!enabled || text.isEmpty) return const SizedBox.shrink();
-      return IgnorePointer(
-        child: Semantics(
-          liveRegion: true,
-          label: 'Closed captions: $text',
-          child: Center(
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 920),
-              child: DecoratedBox(
-                decoration: BoxDecoration(
-                  color: Colors.black.withValues(alpha: .82),
-                  borderRadius: BorderRadius.circular(8),
-                ),
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 14,
-                    vertical: 8,
-                  ),
-                  child: Text(
-                    text,
-                    maxLines: 3,
-                    overflow: TextOverflow.ellipsis,
-                    textAlign: TextAlign.center,
-                    style: const TextStyle(
-                      color: Colors.white,
-                      fontSize: 18,
-                      height: 1.25,
-                      shadows: <Shadow>[
-                        Shadow(color: Colors.black, blurRadius: 2),
-                      ],
-                    ),
-                  ),
-                ),
-              ),
-            ),
-          ),
-        ),
-      );
-    },
-  );
 }
 
 final class _TelemetryStrip extends StatefulWidget {

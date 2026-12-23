@@ -1,8 +1,6 @@
 import 'dart:convert';
-import 'dart:ui';
 
 import 'package:meta/meta.dart';
-import 'package:flutter/material.dart' show ColorScheme;
 
 enum PlaybackMode { audioOnly, video }
 
@@ -39,25 +37,6 @@ enum ThemeProfile {
   copperSteampunk,
   sakuraNight,
 }
-
-enum MoodLabel {
-  supportive,
-  joyful,
-  curious,
-  technical,
-  neutral,
-  tense,
-  sarcastic,
-  sad,
-  hostile,
-  uncertain,
-}
-
-enum ProtectiveMode { raw, dim, blur, mirror, hideHighConfidence }
-
-enum AgentRole { mood, safety, joke, technical, calming, discovery, summary }
-
-enum AiBackend { gpuFirst, gpuOnly, cpuOnly, npu }
 
 @immutable
 final class StreamRecord {
@@ -214,11 +193,6 @@ final class ChatMessage {
     required this.text,
     required this.timestamp,
     required this.tags,
-    this.mood = MoodLabel.neutral,
-    this.moodConfidence = 0,
-    this.harmConfidence = 0,
-    this.harmReason = '',
-    this.softenedText,
     this.isOwn = false,
     this.isModerator = false,
   });
@@ -229,37 +203,8 @@ final class ChatMessage {
   final String text;
   final DateTime timestamp;
   final Map<String, String> tags;
-  final MoodLabel mood;
-  final double moodConfidence;
-  final double harmConfidence;
-  final String harmReason;
-  final String? softenedText;
   final bool isOwn;
   final bool isModerator;
-
-  bool get potentiallyHarmful => harmConfidence >= 0.65;
-
-  ChatMessage copyWith({
-    MoodLabel? mood,
-    double? moodConfidence,
-    double? harmConfidence,
-    String? harmReason,
-    String? softenedText,
-  }) => ChatMessage(
-    id: id,
-    channel: channel,
-    user: user,
-    text: text,
-    timestamp: timestamp,
-    tags: tags,
-    mood: mood ?? this.mood,
-    moodConfidence: moodConfidence ?? this.moodConfidence,
-    harmConfidence: harmConfidence ?? this.harmConfidence,
-    harmReason: harmReason ?? this.harmReason,
-    softenedText: softenedText ?? this.softenedText,
-    isOwn: isOwn,
-    isModerator: isModerator,
-  );
 
   Map<String, Object?> toJson() => <String, Object?>{
     'id': id,
@@ -268,11 +213,6 @@ final class ChatMessage {
     'text': text,
     'timestamp': timestamp.toUtc().toIso8601String(),
     'tags': tags,
-    'mood': mood.name,
-    'moodConfidence': moodConfidence,
-    'harmConfidence': harmConfidence,
-    'harmReason': harmReason,
-    'softenedText': softenedText,
     'isOwn': isOwn,
     'isModerator': isModerator,
   };
@@ -286,11 +226,6 @@ final class ChatMessage {
     tags: Map<String, String>.from(
       (json['tags'] as Map<Object?, Object?>?) ?? const <Object?, Object?>{},
     ),
-    mood: MoodLabel.values.byName((json['mood'] as String?) ?? 'neutral'),
-    moodConfidence: (json['moodConfidence'] as num?)?.toDouble() ?? 0,
-    harmConfidence: (json['harmConfidence'] as num?)?.toDouble() ?? 0,
-    harmReason: (json['harmReason'] as String?) ?? '',
-    softenedText: json['softenedText'] as String?,
     isOwn: (json['isOwn'] as bool?) ?? false,
     isModerator: (json['isModerator'] as bool?) ?? false,
   );
@@ -351,119 +286,6 @@ final class DiscoveryPreference {
 }
 
 @immutable
-final class AiFeatureSettings {
-  const AiFeatureSettings({
-    this.enabled = false,
-    this.moodColoring = false,
-    this.protectiveMode = ProtectiveMode.raw,
-    this.jokeMode = false,
-    this.technicalCompanion = false,
-    this.calmingComposer = false,
-    this.speechContext = false,
-    this.closedCaptions = false,
-    this.retainTranscripts = false,
-    this.memoryEnabled = false,
-    this.batchMinutes = 7,
-    this.safetySensitivity = 0.7,
-    this.backend = AiBackend.gpuFirst,
-    this.modelDirectory = '',
-    this.autoLoadModel = true,
-  });
-
-  final bool enabled;
-  final bool moodColoring;
-  final ProtectiveMode protectiveMode;
-  final bool jokeMode;
-  final bool technicalCompanion;
-  final bool calmingComposer;
-  final bool speechContext;
-  final bool closedCaptions;
-  final bool retainTranscripts;
-  final bool memoryEnabled;
-  final int batchMinutes;
-  final double safetySensitivity;
-  final AiBackend backend;
-  final String modelDirectory;
-  final bool autoLoadModel;
-
-  Map<String, Object?> toJson() => <String, Object?>{
-    'enabled': enabled,
-    'moodColoring': moodColoring,
-    'protectiveMode': protectiveMode.name,
-    'jokeMode': jokeMode,
-    'technicalCompanion': technicalCompanion,
-    'calmingComposer': calmingComposer,
-    'speechContext': speechContext,
-    'closedCaptions': closedCaptions,
-    'retainTranscripts': retainTranscripts,
-    'memoryEnabled': memoryEnabled,
-    'batchMinutes': batchMinutes,
-    'safetySensitivity': safetySensitivity,
-    'backend': backend.name,
-    'modelDirectory': modelDirectory,
-    'autoLoadModel': autoLoadModel,
-  };
-
-  static AiFeatureSettings fromJson(Map<String, Object?> json) =>
-      AiFeatureSettings(
-        enabled: (json['enabled'] as bool?) ?? false,
-        moodColoring: (json['moodColoring'] as bool?) ?? false,
-        protectiveMode: ProtectiveMode.values.byName(
-          (json['protectiveMode'] as String?) ?? 'raw',
-        ),
-        jokeMode: (json['jokeMode'] as bool?) ?? false,
-        technicalCompanion: (json['technicalCompanion'] as bool?) ?? false,
-        calmingComposer: (json['calmingComposer'] as bool?) ?? false,
-        speechContext: (json['speechContext'] as bool?) ?? false,
-        closedCaptions: (json['closedCaptions'] as bool?) ?? false,
-        retainTranscripts: (json['retainTranscripts'] as bool?) ?? false,
-        memoryEnabled: (json['memoryEnabled'] as bool?) ?? false,
-        batchMinutes: (json['batchMinutes'] as num?)?.toInt() ?? 7,
-        safetySensitivity:
-            (json['safetySensitivity'] as num?)?.toDouble() ?? 0.7,
-        backend: AiBackend.values.byName(
-          (json['backend'] as String?) ?? 'gpuFirst',
-        ),
-        modelDirectory: (json['modelDirectory'] as String?) ?? '',
-        autoLoadModel: (json['autoLoadModel'] as bool?) ?? true,
-      );
-
-  AiFeatureSettings copyWith({
-    bool? enabled,
-    bool? moodColoring,
-    ProtectiveMode? protectiveMode,
-    bool? jokeMode,
-    bool? technicalCompanion,
-    bool? calmingComposer,
-    bool? speechContext,
-    bool? closedCaptions,
-    bool? retainTranscripts,
-    bool? memoryEnabled,
-    int? batchMinutes,
-    double? safetySensitivity,
-    AiBackend? backend,
-    String? modelDirectory,
-    bool? autoLoadModel,
-  }) => AiFeatureSettings(
-    enabled: enabled ?? this.enabled,
-    moodColoring: moodColoring ?? this.moodColoring,
-    protectiveMode: protectiveMode ?? this.protectiveMode,
-    jokeMode: jokeMode ?? this.jokeMode,
-    technicalCompanion: technicalCompanion ?? this.technicalCompanion,
-    calmingComposer: calmingComposer ?? this.calmingComposer,
-    speechContext: speechContext ?? this.speechContext,
-    closedCaptions: closedCaptions ?? this.closedCaptions,
-    retainTranscripts: retainTranscripts ?? this.retainTranscripts,
-    memoryEnabled: memoryEnabled ?? this.memoryEnabled,
-    batchMinutes: batchMinutes ?? this.batchMinutes,
-    safetySensitivity: safetySensitivity ?? this.safetySensitivity,
-    backend: backend ?? this.backend,
-    modelDirectory: modelDirectory ?? this.modelDirectory,
-    autoLoadModel: autoLoadModel ?? this.autoLoadModel,
-  );
-}
-
-@immutable
 final class AppPreferences {
   const AppPreferences({
     this.theme = ThemeProfile.auroraViolet,
@@ -476,7 +298,6 @@ final class AppPreferences {
     this.lowLatency = true,
     this.videoAcceleration = VideoAcceleration.automatic,
     this.discovery = const DiscoveryPreference(),
-    this.ai = const AiFeatureSettings(),
   });
 
   final ThemeProfile theme;
@@ -489,7 +310,6 @@ final class AppPreferences {
   final bool lowLatency;
   final VideoAcceleration videoAcceleration;
   final DiscoveryPreference discovery;
-  final AiFeatureSettings ai;
 
   Map<String, Object?> toJson() => <String, Object?>{
     'theme': theme.name,
@@ -502,7 +322,6 @@ final class AppPreferences {
     'lowLatency': lowLatency,
     'videoAcceleration': videoAcceleration.name,
     'discovery': discovery.toJson(),
-    'ai': ai.toJson(),
   };
 
   static AppPreferences fromJson(Map<String, Object?> json) => AppPreferences(
@@ -526,11 +345,6 @@ final class AppPreferences {
             const <Object?, Object?>{},
       ),
     ),
-    ai: AiFeatureSettings.fromJson(
-      Map<String, Object?>.from(
-        (json['ai'] as Map<Object?, Object?>?) ?? const <Object?, Object?>{},
-      ),
-    ),
   );
 
   AppPreferences copyWith({
@@ -544,7 +358,6 @@ final class AppPreferences {
     bool? lowLatency,
     VideoAcceleration? videoAcceleration,
     DiscoveryPreference? discovery,
-    AiFeatureSettings? ai,
   }) => AppPreferences(
     theme: theme ?? this.theme,
     drawerOpen: drawerOpen ?? this.drawerOpen,
@@ -556,22 +369,8 @@ final class AppPreferences {
     lowLatency: lowLatency ?? this.lowLatency,
     videoAcceleration: videoAcceleration ?? this.videoAcceleration,
     discovery: discovery ?? this.discovery,
-    ai: ai ?? this.ai,
   );
 }
-
-Color moodColor(MoodLabel mood, ColorScheme scheme) => switch (mood) {
-  MoodLabel.supportive => const Color(0xFF5CE1B9),
-  MoodLabel.joyful => const Color(0xFFFFD166),
-  MoodLabel.curious => const Color(0xFF74C7EC),
-  MoodLabel.technical => const Color(0xFF8BE9FD),
-  MoodLabel.neutral => scheme.onSurfaceVariant,
-  MoodLabel.tense => const Color(0xFFFFA657),
-  MoodLabel.sarcastic => const Color(0xFFCBA6F7),
-  MoodLabel.sad => const Color(0xFF89B4FA),
-  MoodLabel.hostile => const Color(0xFFFF6B8A),
-  MoodLabel.uncertain => const Color(0xFFA6ADC8),
-};
 
 String encodeJsonObject(Map<String, Object?> value) => jsonEncode(value);
 Map<String, Object?> decodeJsonObject(String value) =>

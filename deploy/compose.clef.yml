@@ -1,0 +1,13 @@
+# Explicit opt-in: grants API egress and mounts the Workers AI token.
+services:
+  api:
+    environment:
+      CF_CLEF_ENABLED: "1"
+      CF_ACCOUNT_ID: ${CF_ACCOUNT_ID:?Set the Cloudflare account ID}
+      CF_API_TOKEN_FILE: /run/secrets/cloudflare_ai_token
+    networks: [clef_egress]
+    secrets: [cloudflare_ai_token]
+networks:
+  clef_egress: {}
+secrets:
+  cloudflare_ai_token: {file: ./secrets/cloudflare_ai_token}

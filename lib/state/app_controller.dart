@@ -5,13 +5,7 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:uuid/uuid.dart';
 
-import '../ai/agent_orchestrator.dart';
-import '../ai/ai_models.dart';
-import '../ai/gemma_runtime.dart';
-import '../ai/memory_store.dart';
-import '../ai/speech_context.dart';
 import '../chat/irc_client.dart';
-import '../core/app_config.dart';
 import '../core/boot_pipeline.dart';
 import '../core/models.dart';
 import '../core/pulse_scheduler.dart';
@@ -19,6 +13,7 @@ import '../core/result.dart';
 import '../core/secure_log.dart';
 import '../playback/playback_controller.dart';
 import '../security/vault.dart';
+import '../speech/chat_speech_service.dart';
 import '../twitch/helix.dart';
 import '../twitch/hls_parser.dart';
 import '../twitch/stream_resolver.dart';
@@ -34,40 +29,10 @@ final class AppController extends ChangeNotifier {
     irc = TwitchIrcClient(log: log);
     scheduler = PulseScheduler(log: log)..start();
     bootPipeline = BootPipeline(log: log);
-    memory = AiMemoryStore(vault);
-    gemma = GemmaRuntime(vault: vault, log: log);
-    speech = SpeechContextService(
-      playback: playback,
-      memory: memory,
-      vault: vault,
-      log: log,
-    );
-    agents = AgentOrchestrator(
-      runtime: gemma,
-      memory: memory,
-      log: log,
-      scheduler: scheduler,
-    );
+    speech = ChatSpeechService();
+    speech.addListener(_speechChanged);
     playback.addListener(_relay);
     _subscriptions.add(irc.events.listen(_handleChatEvent));
-    _subscriptions.add(
-      gemma.states.listen((state) {
-        if (_disposed) return;
-        _refreshSchedulerSignals(modelReady: state.loaded);
-        _pulse(shell: true, ai: true);
-        notifyListeners();
-      }),
-    );
-    _subscriptions.add(
-      speech.states.listen((_) {
-        if (_disposed) return;
-        _refreshSchedulerSignals();
-        _pulse(ai: true);
-        notifyListeners();
-      }),
-    );
-    _subscriptions.add(agents.cards.listen(_handleCompanionCard));
-    _subscriptions.add(agents.reports.listen(_applyAssessments));
     _subscriptions.add(
       scheduler.snapshots.listen((PulseSnapshot snapshot) {
         if (_disposed) return;
@@ -81,7 +46,7 @@ final class AppController extends ChangeNotifier {
   final ValueNotifier<int> shellRevision = ValueNotifier<int>(0);
   final ValueNotifier<int> navigationRevision = ValueNotifier<int>(0);
   final ValueNotifier<int> chatRevision = ValueNotifier<int>(0);
-  final ValueNotifier<int> aiRevision = ValueNotifier<int>(0);
+  final ValueNotifier<int> speechRevision = ValueNotifier<int>(0);
   final ValueNotifier<int> preferencesRevision = ValueNotifier<int>(0);
   final ValueNotifier<PulseSnapshot?> schedulerTelemetry =
       ValueNotifier<PulseSnapshot?>(null);
@@ -93,10 +58,8 @@ final class AppController extends ChangeNotifier {
   late final TwitchIrcClient irc;
   late final PulseScheduler scheduler;
   late final BootPipeline bootPipeline;
-  late final AiMemoryStore memory;
-  late final GemmaRuntime gemma;
-  late final SpeechContextService speech;
-  late final AgentOrchestrator agents;
+  late final ChatSpeechService speech;
+  SpeechSettings _speechSettings = const SpeechSettings();
   final Uuid _uuid = const Uuid();
   final List<StreamSubscription<dynamic>> _subscriptions =
       <StreamSubscription<dynamic>>[];
@@ -111,13 +74,10 @@ final class AppController extends ChangeNotifier {
   List<StreamRecord> _streams = <StreamRecord>[];
   List<DiscoveryStream> _discovery = <DiscoveryStream>[];
   List<ChatMessage> _chat = <ChatMessage>[];
-  List<CompanionCard> _companionCards = <CompanionCard>[];
   StreamRecord? _selected;
   bool _chatConnected = false;
   String _chatStatus = 'Disconnected';
-  String _speechText = '';
   Timer? _autoLock;
-  PulseRecurringHandle? _speechRecurring;
   Timer? _chatPersistTimer;
   Timer? _chatSignalTimer;
   final Map<String, ChatMessage> _pendingChatPersistence =
@@ -132,6 +92,7 @@ final class AppController extends ChangeNotifier {
   bool? _relayedPlaybackActive;
   bool? _relayedPlaybackBuffering;
   bool _disposed = false;
+  bool _locking = false;
 
   VaultStatus? get vaultStatus => _vaultStatus;
   bool get booting => _booting;
@@ -146,13 +107,11 @@ final class AppController extends ChangeNotifier {
   List<DiscoveryStream> get discovery =>
       UnmodifiableListView<DiscoveryStream>(_discovery);
   List<ChatMessage> get chat => UnmodifiableListView<ChatMessage>(_chat);
-  List<CompanionCard> get companionCards =>
-      UnmodifiableListView<CompanionCard>(_companionCards);
   StreamRecord? get selected => _selected;
   bool get chatConnected => _chatConnected;
   String get chatStatus => _chatStatus;
-  String get speechText => _speechText;
-  SpeechContextState get speechState => speech.current;
+  SpeechSettings get speechSettings => _speechSettings;
+  Stream<ChatEvent> get chatEvents => irc.events;
   BootStage get bootStage => _bootStage;
   PulseSnapshot? get schedulerSnapshot => _schedulerSnapshot;
 
@@ -253,22 +212,9 @@ final class AppController extends ChangeNotifier {
 
   Future<void> _afterUnlock() async {
     _unlocked = true;
-    scheduler.reopenScope('speech-capture');
-    scheduler.reopenScope('agent-batch');
-    scheduler.reopenScope('model-autoload');
     _vaultStatus = await vault.status();
     await bootPipeline.run(
-      <BootStep>[
-        BootStep(stage: BootStage.stateHydration, action: _loadState),
-        BootStep(
-          stage: BootStage.modelAttestation,
-          action: gemma.refreshInstallationState,
-        ),
-        BootStep(
-          stage: BootStage.speechAttestation,
-          action: speech.refreshInstallationState,
-        ),
-      ],
+      <BootStep>[BootStep(stage: BootStage.stateHydration, action: _loadState)],
       onStage: (BootStage stage) {
         _bootStage = stage;
         _status = 'Unlock stage: ${stage.name}…';
@@ -284,16 +230,10 @@ final class AppController extends ChangeNotifier {
       shell: true,
       navigation: true,
       chat: true,
-      ai: true,
+      speech: true,
       preferences: true,
     );
     notifyListeners();
-    if (_preferences.ai.enabled &&
-        _preferences.ai.autoLoadModel &&
-        _preferences.ai.modelDirectory.isNotEmpty &&
-        gemma.current.installed) {
-      unawaited(_schedulePersistedGemmaLoad());
-    }
   }
 
   Future<void> _loadState() async {
@@ -301,7 +241,12 @@ final class AppController extends ChangeNotifier {
     _preferences = prefJson == null
         ? const AppPreferences()
         : AppPreferences.fromJson(prefJson);
-    gemma.configureModelDirectory(_preferences.ai.modelDirectory);
+    final speechJson = await vault.getJson('speech_preferences', 'main');
+    _speechSettings = speechJson == null
+        ? const SpeechSettings()
+        : SpeechSettings.fromJson(speechJson);
+    await speech.configure(_speechSettings);
+    _speechSettings = speech.settings;
     final streamJson = await vault.getAllJson('saved_stream');
     _streams = streamJson.map(StreamRecord.fromJson).toList()
       ..sort(
@@ -310,11 +255,6 @@ final class AppController extends ChangeNotifier {
       );
     _selected = _streams.isEmpty ? null : _streams.first;
     if (_selected != null) await _loadChatHistory(_selected!.channel);
-    agents.configure(
-      channel: _selected?.channel ?? '',
-      settings: _preferences.ai,
-      initialMessages: _chat,
-    );
   }
 
   Future<AppResult<StreamRecord>> addStream(String input) async {
@@ -367,25 +307,15 @@ final class AppController extends ChangeNotifier {
 
   Future<void> selectStream(StreamRecord record) async {
     if (_selected?.channel == record.channel) return;
-    _speechRecurring?.cancel();
-    _speechRecurring = null;
-    scheduler.cancelScope('speech-capture');
-    scheduler.reopenScope('speech-capture');
+    speech.clear();
     await irc.disconnect(userRequested: false);
     _selected = record;
     _chat.clear();
     _chatIds.clear();
     _chatIdOrder.clear();
     _recentChatTimes.clear();
-    _companionCards.clear();
-    _speechText = '';
     await _loadChatHistory(record.channel);
-    agents.configure(
-      channel: record.channel,
-      settings: _preferences.ai,
-      initialMessages: _chat,
-    );
-    _pulse(navigation: true, chat: true, ai: true);
+    _pulse(navigation: true, chat: true, speech: true);
     notifyListeners();
   }
 
@@ -404,8 +334,7 @@ final class AppController extends ChangeNotifier {
       _chatIds.clear();
       _chatIdOrder.clear();
       _recentChatTimes.clear();
-      _companionCards.clear();
-      _pulse(chat: true, ai: true);
+      _pulse(chat: true, speech: true);
     }
     _pulse(navigation: true);
     notifyListeners();
@@ -477,7 +406,6 @@ final class AppController extends ChangeNotifier {
           _pulse(navigation: true);
           await vault.putJson('saved_stream', updated.id, updated.toJson());
           unawaited(connectChat(quiet: true));
-          _scheduleSpeechCapture();
           _refreshSchedulerSignals(playbackActive: true);
         }
         return played;
@@ -494,8 +422,7 @@ final class AppController extends ChangeNotifier {
   }
 
   Future<void> stopPlayback() async {
-    _speechRecurring?.cancel();
-    _speechRecurring = null;
+    speech.clear();
     await playback.stop();
     _refreshSchedulerSignals(playbackActive: false);
   }
@@ -532,7 +459,11 @@ final class AppController extends ChangeNotifier {
 
   Future<void> disconnectChat() => irc.disconnect(userRequested: true);
 
-  Future<AppResult<void>> sendChat(String text) async {
+  Future<AppResult<void>> sendChat(
+    String text, {
+    String? expectedUserId,
+    bool Function()? isContextCurrent,
+  }) async {
     final validation = validateChatDraft(text);
     if (!validation.valid) {
       return AppError<void>(AppFailure('invalid_message', validation.error));
@@ -552,7 +483,32 @@ final class AppController extends ChangeNotifier {
         ),
       );
     }
+    bool currentContext() =>
+        !_disposed &&
+        _unlocked &&
+        vault.isUnlocked &&
+        _selected?.id == record.id &&
+        _chatConnected &&
+        irc.connected &&
+        irc.channel == record.channel &&
+        (isContextCurrent?.call() ?? true);
+    const changed = AppError<void>(
+      AppFailure(
+        'chat_context_changed',
+        'The chat session changed before sending. Review the current channel and try again.',
+      ),
+    );
+    if (!currentContext()) return changed;
     final tokenState = await auth.tokenState();
+    if (!currentContext()) return changed;
+    if (expectedUserId != null && tokenState?.userId != expectedUserId) {
+      return const AppError<void>(
+        AppFailure(
+          'chat_identity_changed',
+          'The Twitch account changed before sending.',
+        ),
+      );
+    }
     if (tokenState == null || tokenState.login.isEmpty) {
       return const AppError<void>(
         AppFailure('identity_missing', 'Re-authorize Twitch in Settings.'),
@@ -569,11 +525,18 @@ final class AppController extends ChangeNotifier {
       _broadcasterIds[record.channel] = broadcasterId;
     }
 
-    final sent = await helix.sendChat(broadcasterId, validation.text);
+    if (!currentContext()) return changed;
+    final sent = await helix.sendChat(
+      broadcasterId,
+      validation.text,
+      expectedUserId: tokenState.userId,
+      isContextCurrent: currentContext,
+    );
     if (sent case AppError<ChatSendReceipt>(:final error)) {
       return AppError<void>(error);
     }
     final receipt = (sent as AppSuccess<ChatSendReceipt>).value;
+    if (!currentContext()) return const AppSuccess<void>(null);
     _chatStatus = 'Connected to #${record.channel}';
     _appendChatMessage(
       ChatMessage(
@@ -600,48 +563,10 @@ final class AppController extends ChangeNotifier {
         _setError(error.message);
         return AppError<List<DiscoveryStream>>(error);
       }
-      var candidates = _filterDiscovery(
+      final candidates = _filterDiscovery(
         (results as AppSuccess<List<DiscoveryStream>>).value,
       );
 
-      if (_preferences.ai.enabled && gemma.isReady && candidates.length > 1) {
-        final reranked = await agents.rerankDiscovery(
-          preference: _preferences.discovery,
-          candidates: candidates
-              .map(
-                (DiscoveryStream item) => <String, Object?>{
-                  'id': item.id,
-                  'channel': item.channel,
-                  'title': item.title,
-                  'category': item.category,
-                  'language': item.language,
-                  'viewer_count': item.viewerCount,
-                },
-              )
-              .toList(growable: false),
-        );
-        if (reranked is AppSuccess<Map<String, String>> &&
-            reranked.value.isNotEmpty) {
-          final ranks = reranked.value;
-          candidates =
-              candidates
-                  .map((DiscoveryStream item) {
-                    final encoded = ranks[item.id];
-                    if (encoded == null) return item;
-                    final separator = encoded.indexOf('|');
-                    final reason = separator < 0
-                        ? ''
-                        : encoded.substring(separator + 1);
-                    return item.copyWith(reason: reason);
-                  })
-                  .toList(growable: false)
-                ..sort((DiscoveryStream a, DiscoveryStream b) {
-                  final left = ranks[a.id]?.split('|').first ?? '999';
-                  final right = ranks[b.id]?.split('|').first ?? '999';
-                  return left.compareTo(right);
-                });
-        }
-      }
       _discovery = candidates;
       notifyListeners();
       return AppSuccess<List<DiscoveryStream>>(candidates);
@@ -716,186 +641,48 @@ final class AppController extends ChangeNotifier {
 
   Future<void> updatePreferences(AppPreferences value) async {
     _preferences = value;
-    gemma.configureModelDirectory(value.ai.modelDirectory);
     await vault.putJson('preferences', 'main', value.toJson());
-    agents.configure(
-      channel: _selected?.channel ?? '',
-      settings: value.ai,
-      initialMessages: _chat,
-    );
     _resetAutoLock();
-    _scheduleSpeechCapture();
     _pulse(
       shell: true,
       navigation: true,
       chat: true,
-      ai: true,
+      speech: true,
       preferences: true,
     );
     notifyListeners();
   }
 
-  Future<AppResult<void>> installAndLoadGemma() async {
-    _setBusy(true, 'Installing verified local model…');
-    final install = await gemma.installModel();
-    if (install is AppError<File>) {
-      _setBusy(false);
-      return AppError<void>(install.error);
-    }
-    final load = await gemma.load(_preferences.ai.backend);
-    if (load is AppError<void>) _setError(load.error.message);
-    _setBusy(false);
-    return load;
-  }
-
-  Future<AppResult<void>> loadGemma() => gemma.load(_preferences.ai.backend);
-
-  Future<AppResult<File>> configureGemmaModelDirectory(String path) async {
-    _setBusy(true, 'Verifying selected Gemma model…');
-    gemma.configureModelDirectory(path);
-    final result = await gemma.attestConfiguredModel();
-    if (result is AppSuccess<File> &&
-        _preferences.ai.enabled &&
-        _preferences.ai.autoLoadModel) {
-      final loaded = await gemma.load(_preferences.ai.backend);
-      if (loaded is AppError<void>) _setError(loaded.error.message);
-    }
-    if (result is AppError<File>) _setError(result.error.message);
-    _setBusy(false);
-    return result;
-  }
-
-  /// Persists first-run model configuration only after the vault has unlocked,
-  /// then either attests an existing artifact or downloads the pinned one.
-  Future<AppResult<void>> provisionFirstBootGemma({
-    required String directory,
-    required bool download,
-  }) async {
-    try {
-      final resolvedDirectory = directory.trim().isEmpty
-          ? await gemma.resolvedModelDirectoryPath()
-          : Directory(directory).absolute.path;
-      final ai = _preferences.ai.copyWith(
-        enabled: true,
-        modelDirectory: resolvedDirectory,
-        autoLoadModel: true,
-      );
-      await updatePreferences(_preferences.copyWith(ai: ai));
-      if (download) return installAndLoadGemma();
-      final configured = await configureGemmaModelDirectory(resolvedDirectory);
-      return configured.fold(
-        success: (_) => const AppSuccess<void>(null),
-        failure: AppError<void>.new,
-      );
-    } catch (cause) {
-      final failure = AppFailure(
-        'first_boot_model_setup_failed',
-        'The vault was created, but Gemma setup could not be completed.',
-        cause: cause,
-        retryable: true,
-      );
-      _setError(failure.message);
-      return AppError<void>(failure);
-    }
-  }
-
-  Future<void> _schedulePersistedGemmaLoad() async {
-    try {
-      final result = await scheduler.schedule<AppResult<void>>(
-        PulseTaskSpec<AppResult<void>>(
-          key: 'persisted-gemma-autoload',
-          scope: 'model-autoload',
-          lane: PulseLane.ai,
-          affinity: 'gemma-runtime',
-          priority: 25,
-          cost: 75,
-          notBefore: DateTime.now().add(const Duration(seconds: 2)),
-          requiresVault: true,
-          pauseDuringPlayback: true,
-          action: (PulseTaskContext context) async {
-            context.throwIfCancelled();
-            return gemma.load(_preferences.ai.backend);
-          },
-        ),
-      );
-      if (result is AppError<void>) {
-        log.warning(
-          'Persisted Gemma model auto-load skipped: ${result.error.code}',
-        );
-      }
-    } on PulseCancelledException {
-      // Locking or changing security scope intentionally cancels queued work.
-    } catch (cause) {
-      log.warning('Persisted Gemma model auto-load deferred: $cause');
-    }
-  }
-
-  Future<AppResult<void>> installMoonshine() async {
-    _setBusy(true, 'Installing local Moonshine speech pack…');
-    final result = await speech.installMoonshine();
-    if (result is AppError<void>) _setError(result.error.message);
-    _setBusy(false);
-    return result;
-  }
-
-  Future<AppResult<TranscriptSegment>> captureSpeechContext({
-    bool? retainEncryptedText,
-  }) async {
-    final record = _selected;
-    if (record == null)
-      return const AppError<TranscriptSegment>(
-        AppFailure('stream_missing', 'Start a stream first.'),
-      );
-    if (!speech.active) {
-      final attached = await speech.attachActiveMoonshine();
-      if (attached is AppError<void>) {
-        return AppError<TranscriptSegment>(attached.error);
-      }
-    }
-    final result = await speech.capture(
-      channel: record.channel,
-      retainEncryptedText:
-          retainEncryptedText ?? _preferences.ai.retainTranscripts,
-    );
-    if (result is AppSuccess<TranscriptSegment>) {
-      _speechText = result.value.text;
-      agents.addSpeechContext(_speechText);
-      _pulse(ai: true);
-      notifyListeners();
-    }
-    return result;
-  }
-
-  Future<AppResult<AiBatchReport>> runAiBatchNow() async {
-    return agents.runBatch(userInitiated: true);
-  }
-
-  void _applyAssessments(AiBatchReport report) {
-    final byId = <String, MessageAssessment>{
-      for (final item in report.assessments) item.messageId: item,
-    };
-    _chat = _chat
-        .map((ChatMessage message) {
-          final assessment = byId[message.id];
-          if (assessment == null) return message;
-          return message.copyWith(
-            mood: assessment.mood,
-            moodConfidence: assessment.moodConfidence,
-            harmConfidence: assessment.harmConfidence,
-            harmReason: assessment.harmReason,
-            softenedText: assessment.softenedText,
-          );
-        })
-        .toList(growable: false);
-    _pulse(chat: true);
+  Future<void> updateSpeechSettings(SpeechSettings value) async {
+    if (!_unlocked) return;
+    await speech.configure(value);
+    _speechSettings = speech.settings;
+    await vault.putJson('speech_preferences', 'main', _speechSettings.toJson());
+    _pulse(speech: true, preferences: true);
     notifyListeners();
+  }
+
+  Future<void> setSpeechListening(bool value) async {
+    if (!_unlocked && value) return;
+    await speech.setListening(value);
+  }
+
+  void _speechChanged() {
+    if (_disposed) return;
+    final changed = !identical(_speechSettings, speech.settings);
+    _speechSettings = speech.settings;
+    _pulse(speech: true, preferences: changed);
   }
 
   Future<void> _loadChatHistory(String channel) async {
     final all = await vault.getAllJson('chat_message');
     _chat = all
         .map(ChatMessage.fromJson)
-        .where((ChatMessage item) => item.channel == channel)
+        .where(
+          (ChatMessage item) =>
+              item.channel == channel &&
+              !item.text.trimLeft().startsWith('!tf1'),
+        )
         .take(300)
         .toList()
         .reversed
@@ -908,7 +695,7 @@ final class AppController extends ChangeNotifier {
   }
 
   Future<void> _handleChatEvent(ChatEvent event) async {
-    if (_disposed) return;
+    if (_disposed || !_unlocked) return;
     switch (event) {
       case ChatConnecting(:final channel):
         _chatConnected = false;
@@ -922,6 +709,8 @@ final class AppController extends ChangeNotifier {
       case ChatDisconnected(:final userRequested):
         _chatConnected = false;
         _chatStatus = userRequested ? 'Disconnected' : 'Connection ended';
+      case ChatRoleChanged():
+        break;
       case ChatNotice(:final message):
         _chatStatus = message;
       case ChatMessageReceived(:final message):
@@ -933,6 +722,8 @@ final class AppController extends ChangeNotifier {
   }
 
   bool _appendChatMessage(ChatMessage message) {
+    // Control envelopes remain available on chatEvents, never in speech/history.
+    if (message.text.trimLeft().startsWith('!tf1')) return false;
     if (!_chatIds.add(message.id)) return false;
     _chatIdOrder.addLast(message.id);
     _chat.add(message);
@@ -946,19 +737,11 @@ final class AppController extends ChangeNotifier {
       }
     }
     _recordChatVelocity(message.timestamp);
-    agents.addMessage(message);
+    speech.enqueue(message);
     _scheduleChatVelocitySignal();
     _pulse(chat: true);
     _queueChatPersistence(message);
     return true;
-  }
-
-  void _handleCompanionCard(CompanionCard card) {
-    if (_disposed) return;
-    _companionCards.insert(0, card);
-    if (_companionCards.length > 60)
-      _companionCards.removeRange(60, _companionCards.length);
-    _pulse(ai: true);
   }
 
   void _queueChatPersistence(ChatMessage message) {
@@ -1036,51 +819,6 @@ final class AppController extends ChangeNotifier {
 
   void userActivity() => _resetAutoLock();
 
-  void _scheduleSpeechCapture() {
-    _speechRecurring?.cancel();
-    _speechRecurring = null;
-    final ai = _preferences.ai;
-    final channel = _selected?.channel ?? '';
-    if (!_unlocked ||
-        !ai.enabled ||
-        !(ai.speechContext || ai.closedCaptions) ||
-        !playback.playing ||
-        channel.isEmpty)
-      return;
-    _speechRecurring = scheduler.scheduleAdaptiveRecurring(
-      key: 'speech-window:$channel',
-      scope: 'speech-capture',
-      lane: PulseLane.maintenance,
-      affinity: 'audio:$channel',
-      priority: 32,
-      cost: 22,
-      requiresVault: true,
-      pauseDuringPlayback: false,
-      cadence: (PulseSignals signals) {
-        // Moonshine consumes fixed five-second windows. Queue the next window
-        // at the same cadence so caption mode does not intentionally leave a
-        // three-second hole between chunks. Single-flight scheduling and the
-        // speech.busy guard prevent overlapping recognizer calls.
-        if (ai.closedCaptions) return AppConfig.moonshineWindow;
-        final minutes = signals.chatMessagesPerMinute >= 25
-            ? 6
-            : signals.chatMessagesPerMinute >= 5
-            ? 8
-            : 10;
-        return Duration(minutes: minutes);
-      },
-      enabledWhen: (_) => playback.playing && !speech.busy,
-      action: (_) async {
-        final result = await captureSpeechContext(
-          retainEncryptedText: ai.retainTranscripts,
-        );
-        if (result is AppError<TranscriptSegment>) {
-          log.warning('Scheduled speech context skipped: ${result.error.code}');
-        }
-      },
-    );
-  }
-
   int _recentChatVelocity() {
     final cutoff = DateTime.now().subtract(const Duration(minutes: 1));
     while (_recentChatTimes.isNotEmpty &&
@@ -1092,20 +830,15 @@ final class AppController extends ChangeNotifier {
 
   void _refreshSchedulerSignals({
     bool? playbackActive,
-    bool? modelReady,
     int? chatMessagesPerMinute,
   }) {
     scheduler.updateSignals(
       scheduler.signals.copyWith(
         vaultUnlocked: _unlocked,
         playbackActive: playbackActive ?? playback.playing,
-        modelReady: modelReady ?? gemma.isReady,
+        modelReady: false,
         chatMessagesPerMinute: chatMessagesPerMinute ?? _recentChatVelocity(),
-        resourcePressure: gemma.current.busy || speech.busy
-            ? 0.72
-            : playback.buffering
-            ? 0.5
-            : 0.12,
+        resourcePressure: playback.buffering ? 0.5 : 0.12,
       ),
     );
   }
@@ -1117,18 +850,32 @@ final class AppController extends ChangeNotifier {
   }
 
   Future<void> lock() async {
-    _speechRecurring?.cancel();
-    _speechRecurring = null;
-    scheduler.cancelScope('speech-capture');
-    scheduler.cancelScope('agent-batch');
-    scheduler.cancelScope('model-autoload');
-    await _flushPendingChatPersistence();
-    await playback.stop();
-    await irc.disconnect(userRequested: true);
-    await gemma.unload();
-    await speech.deactivate();
-    await vault.close();
+    if (_locking || _disposed) return;
+    _locking = true;
     _unlocked = false;
+    _busy = true;
+    _autoLock?.cancel();
+    _status = 'Locking workspace…';
+    _pulse(shell: true);
+    notifyListeners();
+    var cleanupFailed = false;
+    Future<void> cleanup(Future<void> work) async {
+      try {
+        await work;
+      } catch (_) {
+        cleanupFailed = true;
+        log.warning('A service reported an error during session cleanup.');
+      }
+    }
+
+    await Future.wait<void>([
+      cleanup(_flushPendingChatPersistence()),
+      cleanup(playback.stop()),
+      cleanup(irc.disconnect(userRequested: true)),
+      cleanup(speech.suspend()),
+    ]);
+    _speechSettings = const SpeechSettings();
+    await cleanup(vault.close());
     _selected = null;
     _streams = <StreamRecord>[];
     _discovery = <DiscoveryStream>[];
@@ -1136,22 +883,27 @@ final class AppController extends ChangeNotifier {
     _chatIds.clear();
     _chatIdOrder.clear();
     _broadcasterIds.clear();
-    _companionCards = <CompanionCard>[];
     _recentChatTimes.clear();
     _pendingChatPersistence.clear();
-    _speechText = '';
     _chatConnected = false;
     _chatStatus = 'Disconnected';
     _preferences = const AppPreferences();
-    gemma.configureModelDirectory('');
-    _status = 'Vault locked.';
-    _vaultStatus = await vault.status();
-    _refreshSchedulerSignals(playbackActive: false, modelReady: false);
+    _status = cleanupFailed
+        ? 'Vault locked. A media service reported a cleanup error.'
+        : 'Vault locked.';
+    try {
+      _vaultStatus = await vault.status();
+    } catch (_) {
+      _vaultStatus = null;
+    }
+    _busy = false;
+    _locking = false;
+    _refreshSchedulerSignals(playbackActive: false);
     _pulse(
       shell: true,
       navigation: true,
       chat: true,
-      ai: true,
+      speech: true,
       preferences: true,
     );
     notifyListeners();
@@ -1193,14 +945,14 @@ final class AppController extends ChangeNotifier {
     bool shell = false,
     bool navigation = false,
     bool chat = false,
-    bool ai = false,
+    bool speech = false,
     bool preferences = false,
   }) {
     if (_disposed) return;
     if (shell) shellRevision.value += 1;
     if (navigation) navigationRevision.value += 1;
     if (chat) chatRevision.value += 1;
-    if (ai) aiRevision.value += 1;
+    if (speech) speechRevision.value += 1;
     if (preferences) preferencesRevision.value += 1;
   }
 
@@ -1213,8 +965,6 @@ final class AppController extends ChangeNotifier {
     await _flushPendingChatPersistence();
     await playback.stop();
     await irc.dispose();
-    await agents.close();
-    await gemma.close();
     await speech.close();
     await vault.close();
     await scheduler.close();
@@ -1226,10 +976,10 @@ final class AppController extends ChangeNotifier {
     if (_disposed) return;
     _disposed = true;
     _autoLock?.cancel();
-    _speechRecurring?.cancel();
     _chatPersistTimer?.cancel();
     _chatSignalTimer?.cancel();
     playback.removeListener(_relay);
+    speech.removeListener(_speechChanged);
     for (final subscription in _subscriptions) {
       unawaited(subscription.cancel());
     }
@@ -1240,7 +990,7 @@ final class AppController extends ChangeNotifier {
     shellRevision.dispose();
     navigationRevision.dispose();
     chatRevision.dispose();
-    aiRevision.dispose();
+    speechRevision.dispose();
     preferencesRevision.dispose();
     schedulerTelemetry.dispose();
     super.dispose();

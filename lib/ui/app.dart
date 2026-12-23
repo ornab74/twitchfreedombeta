@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../core/models.dart';
@@ -15,10 +17,37 @@ final class TwitchFreedomApp extends StatefulWidget {
 }
 
 final class _TwitchFreedomAppState extends State<TwitchFreedomApp> {
+  GlobalKey<NavigatorState> _navigatorKey = GlobalKey<NavigatorState>();
+  late bool _wasUnlocked;
+
   @override
   void initState() {
     super.initState();
-    widget.controller.bootstrap();
+    _wasUnlocked = widget.controller.unlocked;
+    widget.controller.addListener(_handleSessionChange);
+    unawaited(widget.controller.bootstrap());
+  }
+
+  void _handleSessionChange() {
+    final unlocked = widget.controller.unlocked;
+    final locked = _wasUnlocked && !unlocked;
+    _wasUnlocked = unlocked;
+    if (!mounted || !locked) return;
+    // Replacing the navigator removes every dialog and bottom sheet in the
+    // same frame as the locked surface. A reverse route animation could keep
+    // pairing secrets or vault settings visible after the session ends.
+    setState(() => _navigatorKey = GlobalKey<NavigatorState>());
+  }
+
+  @override
+  void didUpdateWidget(covariant TwitchFreedomApp oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.controller == widget.controller) return;
+    oldWidget.controller.removeListener(_handleSessionChange);
+    _wasUnlocked = widget.controller.unlocked;
+    _navigatorKey = GlobalKey<NavigatorState>();
+    widget.controller.addListener(_handleSessionChange);
+    unawaited(widget.controller.bootstrap());
   }
 
   @override
@@ -29,6 +58,7 @@ final class _TwitchFreedomAppState extends State<TwitchFreedomApp> {
     // MaterialApp replaces the root render surface and can defer its frame
     // until the next native resize.
     return MaterialApp(
+      navigatorKey: _navigatorKey,
       debugShowCheckedModeBanner: false,
       title: 'Twitch Freedom',
       theme: FreedomTheme.fromProfile(controller.preferences.theme),
@@ -47,6 +77,7 @@ final class _TwitchFreedomAppState extends State<TwitchFreedomApp> {
 
   @override
   void dispose() {
+    widget.controller.removeListener(_handleSessionChange);
     widget.controller.dispose();
     super.dispose();
   }

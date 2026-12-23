@@ -281,12 +281,26 @@ final class TwitchHelixService {
 
   Future<AppResult<ChatSendReceipt>> sendChat(
     String broadcasterId,
-    String message,
-  ) async {
+    String message, {
+    String? expectedUserId,
+    bool Function()? isContextCurrent,
+  }) async {
     try {
+      if (!(isContextCurrent?.call() ?? true)) {
+        throw const AppFailure(
+          'chat_context_changed',
+          'The chat session changed before sending.',
+        );
+      }
       final state = await _auth.tokenState();
       if (state == null || state.userId.isEmpty)
         throw StateError('No Twitch user identity.');
+      if (expectedUserId != null && state.userId != expectedUserId) {
+        throw const AppFailure(
+          'chat_identity_changed',
+          'The Twitch account changed before sending.',
+        );
+      }
       final access = await _auth.validAccessToken();
       final token = access.fold(
         success: (String value) => value,
@@ -294,6 +308,15 @@ final class TwitchHelixService {
       );
       final credentials = await _auth.credentials();
       if (credentials == null) throw StateError('No Twitch app credentials.');
+      final latest = await _auth.tokenState();
+      if (latest?.userId != state.userId ||
+          latest?.accessToken != token ||
+          !(isContextCurrent?.call() ?? true)) {
+        throw const AppFailure(
+          'chat_context_changed',
+          'The chat session changed before sending.',
+        );
+      }
       final response = await _client
           .post(
             AppConfig.twitchHelix.resolve('/helix/chat/messages'),
