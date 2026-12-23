@@ -118,6 +118,10 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
+          cache: gradle
+          cache-dependency-path: |
+            pubspec.lock
+            tool/configure_generated_platforms.dart
       - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2
         with:
           channel: stable
@@ -132,9 +136,39 @@ jobs:
       - run: flutter analyze --no-fatal-infos
       - run: flutter test
       - name: Build arm64 APK
-        run: flutter build apk --release --target-platform android-arm64
+        shell: bash
+        run: |
+          set -o pipefail
+          log="$(mktemp)"
+          trap 'rm -f "$log"' EXIT
+          for attempt in 1 2 3 4; do
+            if flutter build apk --release --target-platform android-arm64 2>&1 | tee "$log"; then
+              exit 0
+            fi
+            if ! grep -Eqi 'status code 429|HTTP (Error )?429|429 Too Many Requests' "$log" || [ "$attempt" -eq 4 ]; then
+              exit 1
+            fi
+            delay=$((60 * attempt))
+            echo "Dependency rate limit; retrying in ${delay}s"
+            sleep "$delay"
+          done
       - name: Build Android App Bundle
-        run: flutter build appbundle --release --target-platform android-arm64
+        shell: bash
+        run: |
+          set -o pipefail
+          log="$(mktemp)"
+          trap 'rm -f "$log"' EXIT
+          for attempt in 1 2 3 4; do
+            if flutter build appbundle --release --target-platform android-arm64 2>&1 | tee "$log"; then
+              exit 0
+            fi
+            if ! grep -Eqi 'status code 429|HTTP (Error )?429|429 Too Many Requests' "$log" || [ "$attempt" -eq 4 ]; then
+              exit 1
+            fi
+            delay=$((60 * attempt))
+            echo "Dependency rate limit; retrying in ${delay}s"
+            sleep "$delay"
+          done
       - name: Hash Android artifacts
         run: |
           sha256sum build/app/outputs/flutter-apk/app-release.apk > TwitchFreedom-Android-arm64.sha256
