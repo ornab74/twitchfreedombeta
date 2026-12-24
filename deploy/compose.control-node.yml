@@ -1,0 +1,60 @@
+# Optional two-EC2 layout: run this on the control/tunnel node.
+# TLS files must come from your private CA; no certificate bypass is used.
+name: twitch-freedom-control
+x-sandbox: &sandbox
+  restart: unless-stopped
+  read_only: true
+  user: "65532:65532"
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  init: true
+  tmpfs: ["/tmp:rw,noexec,nosuid,size=64m,mode=1777"]
+  logging:
+    driver: local
+    options: {max-size: "10m", max-file: "3"}
+services:
+  api:
+    <<: *sandbox
+    image: ${STUDIO_API_IMAGE:?Set the built API image digest}
+    cpus: 1
+    mem_limit: 512m
+    pids_limit: 64
+    environment:
+      STUDIO_PUBLIC_ORIGIN: ${STUDIO_PUBLIC_ORIGIN:?Set HTTPS origin}
+      STUDIO_KEY_FILE: /run/secrets/studio_key
+      STUDIO_OWNER_TOKEN_FILE: /run/secrets/owner_token
+      STUDIO_WORKER_TOKEN_FILE: /run/secrets/worker_token
+      STUDIO_WORKER_ORIGIN: ${STUDIO_WORKER_ORIGIN:?Set https://private-media-hostname:8091}
+      STUDIO_WORKER_CA_FILE: /run/secrets/worker_ca
+      STUDIO_WORKER_CLIENT_CERT_FILE: /run/secrets/worker_client_cert
+      STUDIO_WORKER_CLIENT_KEY_FILE: /run/secrets/worker_client_key
+      STUDIO_DESTINATION_HOSTS: ${STUDIO_DESTINATION_HOSTS:-live.twitch.tv,a.rtmps.youtube.com,live-api-s.facebook.com}
+      STUDIO_ALLOW_PLAIN_RTMP: ${STUDIO_ALLOW_PLAIN_RTMP:-0}
+    secrets: [studio_key, owner_token, worker_token, worker_ca, worker_client_cert, worker_client_key]
+    volumes: [studio_data:/data]
+    networks: [control, worker_egress]
+  tunnel:
+    <<: *sandbox
+    image: ${CLOUDFLARED_IMAGE:?Set a reviewed cloudflared image digest}
+    command: ["tunnel", "--no-autoupdate", "--loglevel", "warn", "--protocol", "quic", "run", "--post-quantum", "--token-file", "/run/secrets/cloudflare_tunnel_token"]
+    cpus: 1
+    mem_limit: 256m
+    pids_limit: 64
+    secrets: [cloudflare_tunnel_token]
+    networks: [control, tunnel_egress]
+    depends_on:
+      api: {condition: service_healthy}
+networks:
+  control: {internal: true}
+  worker_egress: {}
+  tunnel_egress: {}
+volumes:
+  studio_data: {}
+secrets:
+  studio_key: {file: ./secrets/studio_key}
+  owner_token: {file: ./secrets/owner_token}
+  worker_token: {file: ./secrets/worker_token}
+  cloudflare_tunnel_token: {file: ./secrets/cloudflare_tunnel_token}
+  worker_ca: {file: ./tls/ca.pem}
+  worker_client_cert: {file: ./tls/client.pem}
+  worker_client_key: {file: ./tls/client-key.pem}

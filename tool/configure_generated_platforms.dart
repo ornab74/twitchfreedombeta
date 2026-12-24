@@ -34,11 +34,60 @@ void _patchAndroid() {
             '    <uses-permission android:name="android.permission.INTERNET" />',
       );
     }
+    for (final permission in ['CAMERA', 'RECORD_AUDIO']) {
+      if (!text.contains('android.permission.$permission')) {
+        text = text.replaceFirst(
+          '<application',
+          '<uses-permission android:name="android.permission.$permission" />\n    <application',
+        );
+      }
+    }
+    if (!text.contains('android.hardware.camera.any')) {
+      text = text.replaceFirst(
+        '<application',
+        '<uses-feature android:name="android.hardware.camera.any" android:required="false" />\n    <application',
+      );
+    }
+    if (!text.contains('android.intent.action.TTS_SERVICE')) {
+      final query =
+          '<intent><action android:name="android.intent.action.TTS_SERVICE" /></intent>';
+      text = text.contains('<queries>')
+          ? text.replaceFirst('<queries>', '<queries>\n        $query')
+          : text.replaceFirst(
+              '</manifest>',
+              '<queries>$query</queries>\n</manifest>',
+            );
+    }
+    if (!text.contains('android:usesCleartextTraffic')) {
+      text = text.replaceFirst(
+        '<application',
+        '<application android:usesCleartextTraffic="false"',
+      );
+    }
     manifest.writeAsStringSync(text);
   }
 }
 
 void _patchApple() {
+  for (final path in ['ios/Runner/Info.plist', 'macos/Runner/Info.plist']) {
+    final file = File(path);
+    if (!file.existsSync()) continue;
+    var text = file.readAsStringSync();
+    for (final entry in const {
+      'NSCameraUsageDescription':
+          'Preview and broadcast the camera when you start capture.',
+      'NSMicrophoneUsageDescription':
+          'Capture broadcast audio and pause chat speech while you are speaking, when enabled.',
+    }.entries) {
+      if (!text.contains(entry.key)) {
+        final end = text.lastIndexOf('</dict>');
+        if (end >= 0)
+          text =
+              '${text.substring(0, end)}<key>${entry.key}</key>\n<string>${entry.value}</string>\n${text.substring(end)}';
+      }
+    }
+    file.writeAsStringSync(text);
+  }
   const deploymentTargets = <String, (String, String)>{
     'ios/Runner.xcodeproj/project.pbxproj': (
       'IPHONEOS_DEPLOYMENT_TARGET',
@@ -91,6 +140,17 @@ void _patchApple() {
         '\t<key>com.apple.security.network.client</key>\n\t<true/>\n</dict>',
       );
     }
+    for (final entitlement in [
+      'com.apple.security.device.camera',
+      'com.apple.security.device.audio-input',
+    ]) {
+      if (!text.contains(entitlement)) {
+        text = text.replaceFirst(
+          '</dict>',
+          '<key>$entitlement</key>\n<true/>\n</dict>',
+        );
+      }
+    }
     file.writeAsStringSync(text);
   }
 }
@@ -103,7 +163,7 @@ void _patchLinux() {
 
   stdout.writeln(
     'Linux runner configured for responsive Crostini X11 with a capability-'
-    'based CPU-OpenGL fallback and isolated media/AI workloads.',
+    'based CPU-OpenGL fallback and isolated media workloads.',
   );
 }
 

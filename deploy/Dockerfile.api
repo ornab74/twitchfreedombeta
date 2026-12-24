@@ -1,0 +1,13 @@
+# Supply a reviewed digest through --build-arg PYTHON_IMAGE for release builds.
+ARG PYTHON_IMAGE=python:3.13-slim-bookworm
+FROM ${PYTHON_IMAGE}
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PIP_NO_CACHE_DIR=1
+WORKDIR /app
+COPY cloud/requirements.txt /app/requirements.txt
+RUN pip install --no-cache-dir -r /app/requirements.txt \
+    && mkdir /data && chown 65532:65532 /data
+COPY cloud/studio /app/studio
+USER 65532:65532
+EXPOSE 8090
+HEALTHCHECK --interval=30s --timeout=3s --start-period=10s CMD ["python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8090/healthz', timeout=2).close()"]
+CMD ["uvicorn", "studio.api:app_factory", "--factory", "--host", "0.0.0.0", "--port", "8090", "--workers", "1", "--no-proxy-headers", "--no-access-log", "--ws-max-size", "65536", "--ws-max-queue", "2", "--limit-concurrency", "64"]

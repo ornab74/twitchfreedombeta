@@ -8,8 +8,6 @@ enum BootStage {
   vaultProbe,
   rememberedUnlock,
   stateHydration,
-  modelAttestation,
-  speechAttestation,
   ready,
 }
 

@@ -4,6 +4,7 @@ import 'dart:io';
 import 'dart:math';
 
 import '../core/models.dart';
+import 'safe_chat_content.dart';
 import '../core/result.dart';
 import '../core/secure_log.dart';
 
@@ -37,6 +38,13 @@ final class ChatDisconnected extends ChatEvent {
 final class ChatMessageReceived extends ChatEvent {
   const ChatMessageReceived(this.message);
   final ChatMessage message;
+}
+
+final class ChatRoleChanged extends ChatEvent {
+  const ChatRoleChanged(this.channel, this.roomId, this.canModerate);
+  final String channel;
+  final String roomId;
+  final bool canModerate;
 }
 
 final class ChatNotice extends ChatEvent {
@@ -107,6 +115,8 @@ final class TwitchIrcClient {
   String _nick = '';
   String _token = '';
   bool _joined = false;
+  bool canModerate = false;
+  String roomId = '';
 
   Stream<ChatEvent> get events => _events.stream;
   bool get connected => _socket != null && !_stop && _joined;
@@ -310,6 +320,28 @@ final class TwitchIrcClient {
     if (ownJoin || roomReady) {
       _markJoined();
     }
+    final identity = RegExp(
+      r'^@([^ ]+) :tmi\.twitch\.tv (USERSTATE|ROOMSTATE) #([a-zA-Z0-9_]+)(?:$| )',
+    ).firstMatch(line);
+    if (identity != null && identity[3]!.toLowerCase() == _channel) {
+      final tags = <String, String>{};
+      for (final part in identity[1]!.split(';')) {
+        final equals = part.indexOf('=');
+        if (equals > 0)
+          tags[part.substring(0, equals)] = _ircUnescape(
+            part.substring(equals + 1),
+          );
+      }
+      if (identity[2] == 'USERSTATE') {
+        final badges = (tags['badges'] ?? '').split(',').toSet();
+        canModerate =
+            badges.contains('moderator/1') || badges.contains('broadcaster/1');
+      }
+      if (identity[2] == 'ROOMSTATE' &&
+          RegExp(r'^\d{1,20}$').hasMatch(tags['room-id'] ?? ''))
+        roomId = tags['room-id']!;
+      _events.add(ChatRoleChanged(_channel, roomId, canModerate));
+    }
     final parsed = parsePrivmsg(line, _channel, _nick);
     if (parsed != null) {
       _markJoined();
@@ -347,6 +379,8 @@ final class TwitchIrcClient {
     final socket = _socket;
     _socket = null;
     _joined = false;
+    canModerate = false;
+    roomId = '';
     if (socket != null) {
       try {
         socket.destroy();
@@ -417,8 +451,8 @@ ChatMessage? parsePrivmsg(String line, String channel, String ownNick) {
     isOwn: login.toLowerCase() == ownNick.toLowerCase(),
     isModerator:
         tags['mod'] == '1' ||
-        tags['badges']?.contains('moderator/') == true ||
-        tags['badges']?.contains('broadcaster/') == true,
+        (tags['badges'] ?? '').split(',').contains('moderator/1') ||
+        (tags['badges'] ?? '').split(',').contains('broadcaster/1'),
   );
 }
 
@@ -429,12 +463,8 @@ String _ircUnescape(String value) => value
     .replaceAll(r'\n', '\n')
     .replaceAll(r'\\', '\\');
 
-String _sanitize(String value, int maximum) {
-  final clean = value
-      .replaceAll(RegExp(r'[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]'), '')
-      .trim();
-  return clean.length > maximum ? clean.substring(0, maximum) : clean;
-}
+String _sanitize(String value, int maximum) =>
+    plainChatText(value, maximum: maximum);
 
 final class _ReconnectRequested implements Exception {
   const _ReconnectRequested();

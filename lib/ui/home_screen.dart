@@ -1,13 +1,19 @@
+import 'dart:async';
+import 'dart:math' as math;
 import 'package:flutter/material.dart';
 
 import '../core/app_config.dart';
 import '../state/app_controller.dart';
+import '../control/secure_chat_control.dart';
+import '../studio/studio_controller.dart';
+import 'studio_screen.dart';
+import 'remote_control_sheet.dart';
 import 'add_stream_dialog.dart';
 import 'explore_sheet.dart';
 import 'help_sheet.dart';
 import 'settings_sheet.dart';
 import 'theme.dart';
-import 'widgets/ai_companion_panel.dart';
+import 'widgets/speech_panel.dart';
 import 'widgets/chat_panel.dart';
 import 'widgets/glass_panel.dart';
 import 'widgets/player_panel.dart';
@@ -26,15 +32,65 @@ final class _HomeScreenState extends State<HomeScreen> {
   late ({bool compactDensity, bool reduceMotion, bool drawerOpen}) _layout;
   late Listenable _topUpdates;
   int _mobileTab = 0;
+  bool _studioMode = false;
+  late StudioController _studio;
+  late SecureChatControl _remote;
+
+  void _createStudio() {
+    _studio = StudioController(vault: widget.controller.vault);
+    _remote = SecureChatControl(
+      vault: widget.controller.vault,
+      events: widget.controller.chatEvents,
+      apply: (action) async {
+        if (!widget.controller.unlocked || !_studio.initialized) return;
+        switch (action.command) {
+          case StudioCommand.scene:
+            await _studio.selectScene(action.value as String);
+          case StudioCommand.mute:
+            await _studio.setMute(action.value as bool);
+          case StudioCommand.gain:
+            final linear = (action.value as num).toDouble();
+            if (linear == 0) {
+              await _studio.setMute(true);
+            } else {
+              await _studio.setGain(
+                (20 * math.log(linear) / math.ln10).clamp(-30, 6),
+              );
+            }
+          case StudioCommand.overlay:
+            await _studio.setOverlaysEnabled(action.value as bool);
+          case StudioCommand.stop:
+            await _studio.stop();
+        }
+      },
+    );
+    if (widget.controller.vault.isUnlocked) {
+      unawaited(_initializeStudio());
+    }
+  }
+
+  Future<void> _initializeStudio() async {
+    try {
+      await _studio.initialize();
+      await _remote.initialize();
+    } catch (_) {
+      /* The viewer remains usable; studio actions report their own errors. */
+    }
+  }
+
+  void _openStudio() => setState(() => _studioMode = true);
+  void _openRemote() =>
+      showRemoteControlSheet(context, widget.controller, _remote);
 
   @override
   void initState() {
     super.initState();
+    _createStudio();
     _drawerOpen = widget.controller.preferences.drawerOpen;
     _layout = _readLayout();
     _topUpdates = Listenable.merge(<Listenable>[
       widget.controller.shellRevision,
-      widget.controller.aiRevision,
+      widget.controller.speechRevision,
     ]);
     widget.controller.preferencesRevision.addListener(_handlePreferences);
   }
@@ -59,10 +115,13 @@ final class _HomeScreenState extends State<HomeScreen> {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.controller == widget.controller) return;
     oldWidget.controller.preferencesRevision.removeListener(_handlePreferences);
+    _remote.dispose();
+    _studio.dispose();
+    _createStudio();
     widget.controller.preferencesRevision.addListener(_handlePreferences);
     _topUpdates = Listenable.merge(<Listenable>[
       widget.controller.shellRevision,
-      widget.controller.aiRevision,
+      widget.controller.speechRevision,
     ]);
     _layout = _readLayout();
     _drawerOpen = _layout.drawerOpen;
@@ -71,6 +130,20 @@ final class _HomeScreenState extends State<HomeScreen> {
   @override
   Widget build(BuildContext context) {
     final controller = widget.controller;
+    if (_studioMode)
+      return Listener(
+        onPointerDown: (_) => controller.userActivity(),
+        child: ValueListenableBuilder<int>(
+          valueListenable: controller.chatRevision,
+          builder: (_, __, ___) => StudioScreen(
+            controller: _studio,
+            chat: controller.chat,
+            onViewMode: () => setState(() => _studioMode = false),
+            onRemoteControl: _openRemote,
+            onSettings: () => showSettingsSheet(context, controller),
+          ),
+        ),
+      );
     return Scaffold(
       body: Listener(
         onPointerDown: (_) => controller.userActivity(),
@@ -142,6 +215,7 @@ final class _HomeScreenState extends State<HomeScreen> {
                     listenable: _topUpdates,
                     builder: (_, __) => _TopStatusBar(
                       controller: controller,
+                      onStudio: _openStudio,
                       onSettings: () => showSettingsSheet(context, controller),
                     ),
                   ),
@@ -166,8 +240,10 @@ final class _HomeScreenState extends State<HomeScreen> {
                               Expanded(
                                 flex: 3,
                                 child: RepaintBoundary(
-                                  child: AiCompanionPanel(
+                                  child: SpeechPanel(
                                     controller: controller,
+                                    onStudio: _openStudio,
+                                    onRemote: _openRemote,
                                   ),
                                 ),
                               ),
@@ -199,11 +275,15 @@ final class _HomeScreenState extends State<HomeScreen> {
     final controller = widget.controller;
     // IndexedStack lays out every hidden child on each constraint change.
     // Mount only the selected heavyweight surface so video frames do not also
-    // trigger hidden chat and AI layout work on compact windows.
+    // trigger hidden chat and voice layout work on compact windows.
     final page = switch (_mobileTab) {
       0 => PlayerPanel(controller: controller),
       1 => ChatPanel(controller: controller),
-      _ => AiCompanionPanel(controller: controller),
+      _ => SpeechPanel(
+        controller: controller,
+        onStudio: _openStudio,
+        onRemote: _openRemote,
+      ),
     };
     return SafeArea(
       child: Column(
@@ -264,8 +344,8 @@ final class _HomeScreenState extends State<HomeScreen> {
                 label: 'Chat',
               ),
               NavigationDestination(
-                icon: Icon(Icons.auto_awesome_rounded),
-                label: 'AI',
+                icon: Icon(Icons.spatial_audio_off_outlined),
+                label: 'Studio',
               ),
             ],
           ),
@@ -372,6 +452,8 @@ final class _HomeScreenState extends State<HomeScreen> {
   @override
   void dispose() {
     widget.controller.preferencesRevision.removeListener(_handlePreferences);
+    _remote.dispose();
+    _studio.dispose();
     super.dispose();
   }
 }
@@ -398,9 +480,14 @@ final class _TinyWindowSurface extends StatelessWidget {
 }
 
 final class _TopStatusBar extends StatelessWidget {
-  const _TopStatusBar({required this.controller, required this.onSettings});
+  const _TopStatusBar({
+    required this.controller,
+    required this.onSettings,
+    required this.onStudio,
+  });
   final AppController controller;
   final VoidCallback onSettings;
+  final VoidCallback onStudio;
 
   @override
   Widget build(BuildContext context) {
@@ -428,14 +515,10 @@ final class _TopStatusBar extends StatelessWidget {
             ),
           ),
           const SizedBox(width: 12),
-          _StatusChip(
-            icon: controller.gemma.current.loaded
-                ? Icons.memory_rounded
-                : Icons.memory_outlined,
-            label: controller.gemma.current.loaded
-                ? 'Gemma ready'
-                : 'AI offline',
-            active: controller.gemma.current.loaded,
+          FilledButton.tonalIcon(
+            onPressed: onStudio,
+            icon: const Icon(Icons.videocam),
+            label: const Text('Streaming mode'),
           ),
           const SizedBox(width: 8),
           _StatusChip(
@@ -492,7 +575,7 @@ final class _Footer extends StatelessWidget {
       ),
       const SizedBox(width: 12),
       Text(
-        '• local vault • text-only discovery • reversible AI',
+        '• encrypted vault • chat voice • streaming studio',
         style: Theme.of(context).textTheme.labelSmall,
       ),
     ],

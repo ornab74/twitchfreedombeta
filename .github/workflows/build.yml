@@ -23,9 +23,6 @@ jobs:
           - os: windows-2025
             platform: windows
             artifact: TwitchFreedom-Windows-x64
-          - os: macos-14
-            platform: macos
-            artifact: TwitchFreedom-macOS
           - os: ubuntu-24.04
             platform: linux
             artifact: TwitchFreedom-Linux-x64
@@ -35,6 +32,23 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
+
+      - name: Ensure Windows ZIP extraction tool
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          if (-not (Get-Command unzip -ErrorAction SilentlyContinue)) {
+            choco install unzip --version=6.0.0.20250209 --yes --no-progress
+            if ($LASTEXITCODE -ne 0) { throw "unzip installation failed" }
+            $bin = Join-Path $env:ChocolateyInstall 'bin'
+            $env:Path = "$bin;$env:Path"
+            $bin | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          }
+          Get-Command unzip -ErrorAction Stop
+      - name: Verify unzip in Flutter setup shell
+        if: runner.os == 'Windows'
+        shell: bash
+        run: command -v unzip
 
       - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2
         with:
@@ -52,7 +66,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             clang cmake ninja-build pkg-config libgtk-3-dev liblzma-dev \
-            libmpv-dev mpv ffmpeg libsecret-1-dev libjsoncpp-dev
+            libmpv-dev mpv ffmpeg libsecret-1-dev libjsoncpp-dev espeak-ng pulseaudio-utils
 
       - name: Generate platform folders
         run: flutter create --platforms=android,ios,linux,macos,windows --org com.ornab74 .
@@ -107,6 +121,111 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+  debian12:
+    runs-on: ubuntu-24.04
+    container: debian:12
+    defaults:
+      run:
+        shell: bash
+    timeout-minutes: 75
+    steps:
+      - name: Install Debian 12 native toolchain
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends git ca-certificates curl jq unzip xz-utils zip \
+            python3 binutils build-essential clang cmake ninja-build pkg-config \
+            libgtk-3-dev liblzma-dev libmpv-dev mpv ffmpeg libsecret-1-dev \
+            libjsoncpp-dev espeak-ng pulseaudio-utils libgl1-mesa-dri xvfb xauth dbus-x11
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          for cmd in git curl jq unzip xz zip; do command -v "$cmd"; done
+          jq --version
+          getconf GNU_LIBC_VERSION
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2
+        with:
+          channel: stable
+          flutter-version: 3.44.0
+          cache: false
+      - name: Trust the installed Flutter SDK checkout
+        run: |
+          set -euo pipefail
+          sdk="$(dirname "$(dirname "$(readlink -f "$(command -v flutter)")")")"
+          test -d "$sdk/.git"
+          git config --global --add safe.directory "$sdk"
+          git -C "$sdk" rev-parse --show-toplevel
+          flutter --version
+      - name: Clean build and test natively
+        run: |
+          flutter clean
+          flutter create --platforms=linux --org com.ornab74 .
+          dart run tool/configure_generated_platforms.dart
+          flutter pub get
+          dart run tool/verify_resolved_packages.dart
+          bash tool/verify_linux_ready.sh
+          flutter analyze --no-fatal-infos
+          flutter test
+          flutter build linux --release
+      - name: Verify Debian 12 ABI compatibility
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import pathlib, re, subprocess
+          root = pathlib.Path('build/linux/x64/release/bundle')
+          limits = {'GLIBC': (2, 36), 'GLIBCXX': (3, 4, 30)}
+          failures = []
+          count = 0
+          for path in root.rglob('*'):
+              if not path.is_file():
+                  continue
+              with path.open('rb') as f:
+                  if f.read(4) != b'\x7fELF':
+                      continue
+              count += 1
+              info = subprocess.check_output(['readelf', '--version-info', str(path)], text=True)
+              needs = info.split('Version needs section', 1)
+              if len(needs) < 2:
+                  continue
+              for family, version in re.findall(r'Name: (GLIBCXX|GLIBC)_([0-9.]+)', needs[1]):
+                  if tuple(map(int, version.split('.'))) > limits[family]:
+                      failures.append(f'{path}: {family}_{version}')
+          if not count:
+              raise SystemExit('No ELF binaries inspected')
+          if failures:
+              raise SystemExit('Incompatible ABI requirements:\n' + '\n'.join(failures))
+          print(f'Checked {count} ELF binaries against Debian 12 ABI limits')
+          PY
+
+      - name: Package and verify exact archive on Debian 12
+        run: |
+          set -euo pipefail
+          name=TwitchFreedom-Linux-x64-Debian12
+          tar -C build/linux/x64/release/bundle -czf "$name.tar.gz" .
+          sha256sum "$name.tar.gz" > "$name.sha256"
+          sha256sum -c "$name.sha256"
+          tmp="$(mktemp -d)"
+          tar -xzf "$name.tar.gz" -C "$tmp"
+          test -x "$tmp/twitch_freedom_ultra"
+          ldd "$tmp/twitch_freedom_ultra" > "$tmp/linker.txt" 2>&1
+          cat "$tmp/linker.txt"
+          if grep -E 'not found|undefined symbol' "$tmp/linker.txt"; then exit 1; fi
+          for so in "$tmp"/lib/*.so; do
+            ldd "$so" > "$tmp/linker.txt" 2>&1
+            if grep -E 'not found|undefined symbol' "$tmp/linker.txt"; then cat "$tmp/linker.txt"; exit 1; fi
+          done
+          sha256sum "$tmp/twitch_freedom_ultra" "$tmp/lib/libflutter_secure_storage_linux_plugin.so" | sed "s|$tmp/||" > "$name.files.sha256"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: TwitchFreedom-Linux-x64-Debian12
+          path: |
+            TwitchFreedom-Linux-x64-Debian12.tar.gz
+            TwitchFreedom-Linux-x64-Debian12.sha256
+            TwitchFreedom-Linux-x64-Debian12.files.sha256
+          if-no-files-found: error
+          retention-days: 14
+
   android:
     runs-on: ubuntu-24.04
     timeout-minutes: 75
@@ -118,6 +237,10 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
+          cache: gradle
+          cache-dependency-path: |
+            pubspec.lock
+            tool/configure_generated_platforms.dart
       - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2
         with:
           channel: stable
@@ -132,9 +255,39 @@ jobs:
       - run: flutter analyze --no-fatal-infos
       - run: flutter test
       - name: Build arm64 APK
-        run: flutter build apk --release --target-platform android-arm64
+        shell: bash
+        run: |
+          set -o pipefail
+          log="$(mktemp)"
+          trap 'rm -f "$log"' EXIT
+          for attempt in 1 2 3 4; do
+            if flutter build apk --release --target-platform android-arm64 2>&1 | tee "$log"; then
+              exit 0
+            fi
+            if ! grep -Eqi 'status code 429|HTTP (Error )?429|429 Too Many Requests' "$log" || [ "$attempt" -eq 4 ]; then
+              exit 1
+            fi
+            delay=$((60 * attempt))
+            echo "Dependency rate limit; retrying in ${delay}s"
+            sleep "$delay"
+          done
       - name: Build Android App Bundle
-        run: flutter build appbundle --release --target-platform android-arm64
+        shell: bash
+        run: |
+          set -o pipefail
+          log="$(mktemp)"
+          trap 'rm -f "$log"' EXIT
+          for attempt in 1 2 3 4; do
+            if flutter build appbundle --release --target-platform android-arm64 2>&1 | tee "$log"; then
+              exit 0
+            fi
+            if ! grep -Eqi 'status code 429|HTTP (Error )?429|429 Too Many Requests' "$log" || [ "$attempt" -eq 4 ]; then
+              exit 1
+            fi
+            delay=$((60 * attempt))
+            echo "Dependency rate limit; retrying in ${delay}s"
+            sleep "$delay"
+          done
       - name: Hash Android artifacts
         run: |
           sha256sum build/app/outputs/flutter-apk/app-release.apk > TwitchFreedom-Android-arm64.sha256
@@ -150,7 +303,7 @@ jobs:
           retention-days: 14
 
   ios:
-    runs-on: macos-14
+    runs-on: macos-15
     timeout-minutes: 75
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
@@ -187,7 +340,7 @@ jobs:
 
   release-policy:
     runs-on: ubuntu-24.04
-    needs: [desktop, android, ios]
+    needs: [desktop, debian12, android, ios]
     steps:
       - run: |
           echo "Unsigned technical artifacts built."

@@ -1,0 +1,6 @@
+.env
+secrets/*
+!secrets/.gitkeep
+tls/
+*.sqlite3*
+pairing*.json

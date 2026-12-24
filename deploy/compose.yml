@@ -1,0 +1,78 @@
+name: twitch-freedom-studio
+
+x-sandbox: &sandbox
+  restart: unless-stopped
+  read_only: true
+  user: "65532:65532"
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  init: true
+  tmpfs: ["/tmp:rw,noexec,nosuid,size=128m,mode=1777"]
+  logging:
+    driver: local
+    options: {max-size: "10m", max-file: "3"}
+
+services:
+  api:
+    <<: *sandbox
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.api
+      args: {PYTHON_IMAGE: "${PYTHON_IMAGE:-python:3.13-slim-bookworm}"}
+    image: ${STUDIO_API_IMAGE:-twitch-freedom/studio-api:local}
+    cpus: 1.0
+    mem_limit: 512m
+    pids_limit: 64
+    environment:
+      STUDIO_PUBLIC_ORIGIN: ${STUDIO_PUBLIC_ORIGIN:?Set the HTTPS studio origin}
+      STUDIO_KEY_FILE: /run/secrets/studio_key
+      STUDIO_OWNER_TOKEN_FILE: /run/secrets/owner_token
+      STUDIO_WORKER_TOKEN_FILE: /run/secrets/worker_token
+      STUDIO_WORKER_ORIGIN: http://media:8091
+      STUDIO_DESTINATION_HOSTS: ${STUDIO_DESTINATION_HOSTS:-live.twitch.tv,a.rtmps.youtube.com,live-api-s.facebook.com}
+      STUDIO_ALLOW_PLAIN_RTMP: ${STUDIO_ALLOW_PLAIN_RTMP:-0}
+    secrets: [studio_key, owner_token, worker_token]
+    volumes: [studio_data:/data]
+    networks: [control]
+    depends_on:
+      media: {condition: service_healthy}
+  media:
+    <<: *sandbox
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.media
+      args: {PYTHON_IMAGE: "${PYTHON_IMAGE:-python:3.13-slim-bookworm}"}
+    image: ${STUDIO_MEDIA_IMAGE:-twitch-freedom/studio-media:local}
+    cpus: ${STUDIO_MEDIA_CPUS:-6}
+    mem_limit: ${STUDIO_MEDIA_MEMORY:-4g}
+    pids_limit: 256
+    environment:
+      STUDIO_WORKER_TOKEN_FILE: /run/secrets/worker_token
+      STUDIO_DESTINATION_HOSTS: ${STUDIO_DESTINATION_HOSTS:-live.twitch.tv,a.rtmps.youtube.com,live-api-s.facebook.com}
+      STUDIO_ALLOW_PLAIN_RTMP: ${STUDIO_ALLOW_PLAIN_RTMP:-0}
+    secrets: [worker_token]
+    networks: [control, media_egress]
+  tunnel:
+    <<: *sandbox
+    profiles: [tunnel]
+    image: ${CLOUDFLARED_IMAGE:?Set a reviewed cloudflared image tag or digest}
+    command: ["tunnel", "--no-autoupdate", "--loglevel", "warn", "--protocol", "quic", "run", "--post-quantum", "--token-file", "/run/secrets/cloudflare_tunnel_token"]
+    cpus: 1.0
+    mem_limit: 256m
+    pids_limit: 64
+    secrets: [cloudflare_tunnel_token]
+    networks: [control, tunnel_egress]
+    depends_on:
+      api: {condition: service_healthy}
+
+networks:
+  control: {internal: true}
+  media_egress: {}
+  tunnel_egress: {}
+volumes:
+  studio_data: {}
+secrets:
+  studio_key: {file: ./secrets/studio_key}
+  owner_token: {file: ./secrets/owner_token}
+  worker_token: {file: ./secrets/worker_token}
+  cloudflare_tunnel_token: {file: ./secrets/cloudflare_tunnel_token}

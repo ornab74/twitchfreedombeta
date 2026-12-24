@@ -1,15 +1,13 @@
 import 'package:flutter/material.dart';
-import 'package:intl/intl.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../../chat/irc_client.dart';
-import '../../core/models.dart';
+import '../../chat/safe_chat_content.dart';
 import '../../core/result.dart';
 import '../../state/app_controller.dart';
 import '../theme.dart';
 import 'glass_panel.dart';
-
-final DateFormat _chatClock = DateFormat.Hm();
+import 'chat_message_view.dart';
 
 final class ChatPanel extends StatefulWidget {
   const ChatPanel({super.key, required this.controller});
@@ -22,19 +20,27 @@ final class ChatPanel extends StatefulWidget {
 final class _ChatPanelState extends State<ChatPanel> {
   final TextEditingController _entry = TextEditingController();
   final ScrollController _scroll = ScrollController();
-  final Set<String> _revealed = <String>{};
+  final EmoteCache _emoteCache = EmoteCache();
+  ChatLayout _layout = ChatLayout.cards;
+  bool _emotes = false;
   bool _sending = false;
   bool _scrollScheduled = false;
   bool _draftTouched = false;
-  late int _messageCount;
+  int _displayEpoch = 0;
+  int _sendEpoch = 0;
+  String? _draftChannel;
+  String? _lastMessageId;
+  Future<void> _displayWriteQueue = Future<void>.value();
   late ChatDraftValidation _draft;
 
   @override
   void initState() {
     super.initState();
-    _messageCount = widget.controller.chat.length;
+    _draftChannel = widget.controller.selected?.channel;
+    _lastMessageId = widget.controller.chat.lastOrNull?.id;
     _draft = validateChatDraft('');
     _entry.addListener(_handleDraftChanged);
+    _loadDisplay();
     widget.controller.chatRevision.addListener(_handleChatUpdate);
   }
 
@@ -51,12 +57,21 @@ final class _ChatPanelState extends State<ChatPanel> {
   }
 
   void _handleChatUpdate() {
-    final nextCount = widget.controller.chat.length;
+    final channel = widget.controller.selected?.channel;
+    if (_draftChannel != channel) {
+      _draftChannel = channel;
+      _sendEpoch++;
+      _sending = false;
+      _entry.clear();
+      _draftTouched = false;
+    }
+    final lastId = widget.controller.chat.lastOrNull?.id;
     final wasNearBottom =
         !_scroll.hasClients ||
         _scroll.position.maxScrollExtent - _scroll.position.pixels < 140;
-    final shouldScroll = nextCount > _messageCount && wasNearBottom;
-    _messageCount = nextCount;
+    final shouldScroll =
+        lastId != _lastMessageId && lastId != null && wasNearBottom;
+    _lastMessageId = lastId;
     if (mounted) setState(() {});
     if (!shouldScroll || _scrollScheduled) return;
     _scrollScheduled = true;
@@ -73,7 +88,15 @@ final class _ChatPanelState extends State<ChatPanel> {
     if (oldWidget.controller == widget.controller) return;
     oldWidget.controller.chatRevision.removeListener(_handleChatUpdate);
     widget.controller.chatRevision.addListener(_handleChatUpdate);
-    _messageCount = widget.controller.chat.length;
+    _draftChannel = widget.controller.selected?.channel;
+    _lastMessageId = widget.controller.chat.lastOrNull?.id;
+    _sendEpoch++;
+    _sending = false;
+    _entry.clear();
+    _draftTouched = false;
+    _layout = ChatLayout.cards;
+    _emotes = false;
+    _loadDisplay();
   }
 
   @override
@@ -117,6 +140,47 @@ final class _ChatPanelState extends State<ChatPanel> {
                     overflow: TextOverflow.ellipsis,
                     style: Theme.of(context).textTheme.labelSmall,
                   ),
+                ),
+              ],
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 12),
+            child: Row(
+              children: [
+                Expanded(
+                  child: DropdownButton<ChatLayout>(
+                    value: _layout,
+                    isExpanded: true,
+                    underline: const SizedBox.shrink(),
+                    items: ChatLayout.values
+                        .map(
+                          (layout) => DropdownMenuItem(
+                            value: layout,
+                            child: Text(
+                              '${layout.name[0].toUpperCase()}${layout.name.substring(1)} layout',
+                            ),
+                          ),
+                        )
+                        .toList(),
+                    onChanged: (value) {
+                      if (value != null) {
+                        setState(() => _layout = value);
+                        _saveDisplay();
+                      }
+                    },
+                  ),
+                ),
+                IconButton(
+                  tooltip: _emotes
+                      ? 'Hide emotes'
+                      : 'Load emotes from Twitch CDN',
+                  isSelected: _emotes,
+                  onPressed: () {
+                    setState(() => _emotes = !_emotes);
+                    _saveDisplay();
+                  },
+                  icon: const Icon(Icons.emoji_emotions_outlined),
                 ),
               ],
             ),
@@ -211,15 +275,11 @@ final class _ChatPanelState extends State<ChatPanel> {
                         itemBuilder: (BuildContext context, int index) {
                           final message = messages[index];
                           return RepaintBoundary(
-                            child: _ChatMessageCard(
+                            child: ChatMessageView(
                               message: message,
-                              protectiveMode:
-                                  controller.preferences.ai.protectiveMode,
-                              moodEnabled:
-                                  controller.preferences.ai.moodColoring,
-                              revealed: _revealed.contains(message.id),
-                              onReveal: () =>
-                                  setState(() => _revealed.add(message.id)),
+                              cache: _emoteCache,
+                              layout: _layout,
+                              emotes: _emotes,
                             ),
                           );
                         },
@@ -289,26 +349,99 @@ final class _ChatPanelState extends State<ChatPanel> {
     );
   }
 
+  Future<void> _loadDisplay() async {
+    final controller = widget.controller;
+    final epoch = ++_displayEpoch;
+    if (!controller.vault.isUnlocked) return;
+    try {
+      final value = await controller.vault.getJson('chat_display', 'main');
+      if (!mounted ||
+          controller != widget.controller ||
+          epoch != _displayEpoch ||
+          !controller.vault.isUnlocked ||
+          value == null)
+        return;
+      setState(() {
+        _layout = ChatLayout.values.firstWhere(
+          (layout) => layout.name == value['layout'],
+          orElse: () => ChatLayout.cards,
+        );
+        _emotes = value['emotes'] == true;
+      });
+    } catch (_) {
+      // Defaults remain usable when the vault locks during hydration.
+    }
+  }
+
+  Future<void> _saveDisplay() {
+    final controller = widget.controller;
+    final epoch = ++_displayEpoch;
+    final value = <String, Object?>{'layout': _layout.name, 'emotes': _emotes};
+    _displayWriteQueue = _displayWriteQueue.then((_) async {
+      if (!mounted ||
+          controller != widget.controller ||
+          !controller.vault.isUnlocked)
+        return;
+      try {
+        await controller.vault.putJson('chat_display', 'main', value);
+      } catch (_) {
+        if (mounted &&
+            controller == widget.controller &&
+            epoch == _displayEpoch) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text('Chat display preferences could not be saved.'),
+            ),
+          );
+        }
+      }
+    });
+    return _displayWriteQueue;
+  }
+
   bool _canSend(AppController controller) =>
       !_sending && controller.chatConnected && _draft.valid;
 
   Future<void> _send() async {
-    final validation = validateChatDraft(_entry.text);
+    final controller = widget.controller;
+    final submitted = _entry.text;
+    final validation = validateChatDraft(submitted);
     if (!validation.valid || _sending || !widget.controller.chatConnected) {
       _draftTouched = true;
       if (mounted) setState(() {});
       return;
     }
+    final epoch = ++_sendEpoch;
     setState(() => _sending = true);
-    final result = await widget.controller.sendChat(validation.text);
-    if (!mounted) return;
-    setState(() => _sending = false);
-    if (result is AppSuccess<void>) {
-      _entry.clear();
-    } else if (result is AppError<void>) {
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(SnackBar(content: Text(result.error.message)));
+    try {
+      final result = await controller.sendChat(
+        validation.text,
+        isContextCurrent: () =>
+            mounted && controller == widget.controller && epoch == _sendEpoch,
+      );
+      if (!mounted || controller != widget.controller || epoch != _sendEpoch)
+        return;
+      if (result is AppSuccess<void>) {
+        if (_entry.text == submitted) _entry.clear();
+      } else if (result is AppError<void>) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text(result.error.message)));
+      }
+    } catch (_) {
+      if (mounted && controller == widget.controller && epoch == _sendEpoch) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'Chat could not be sent. Check the connection and unlocked workspace.',
+            ),
+          ),
+        );
+      }
+    } finally {
+      if (mounted && controller == widget.controller && epoch == _sendEpoch) {
+        setState(() => _sending = false);
+      }
     }
   }
 
@@ -318,167 +451,7 @@ final class _ChatPanelState extends State<ChatPanel> {
     _entry.removeListener(_handleDraftChanged);
     _entry.dispose();
     _scroll.dispose();
+    _emoteCache.close();
     super.dispose();
-  }
-}
-
-final class _ChatMessageCard extends StatelessWidget {
-  const _ChatMessageCard({
-    required this.message,
-    required this.protectiveMode,
-    required this.moodEnabled,
-    required this.revealed,
-    required this.onReveal,
-  });
-  final ChatMessage message;
-  final ProtectiveMode protectiveMode;
-  final bool moodEnabled;
-  final bool revealed;
-  final VoidCallback onReveal;
-
-  @override
-  Widget build(BuildContext context) {
-    final harmful = message.potentiallyHarmful;
-    final shouldMirror =
-        harmful &&
-        protectiveMode == ProtectiveMode.mirror &&
-        message.softenedText?.isNotEmpty == true &&
-        !revealed;
-    final shouldHide =
-        harmful &&
-        protectiveMode == ProtectiveMode.hideHighConfidence &&
-        !revealed;
-    final shouldBlur =
-        harmful && protectiveMode == ProtectiveMode.blur && !revealed;
-    final shouldDim =
-        harmful && protectiveMode == ProtectiveMode.dim && !revealed;
-    final usernameColor = moodEnabled
-        ? moodColor(message.mood, Theme.of(context).colorScheme)
-        : Theme.of(context).colorScheme.primary;
-    final body = Container(
-      margin: const EdgeInsets.only(bottom: 7),
-      padding: const EdgeInsets.all(10),
-      decoration: BoxDecoration(
-        color: harmful
-            ? Theme.of(
-                context,
-              ).colorScheme.errorContainer.withValues(alpha: 0.12)
-            : Colors.transparent,
-        borderRadius: BorderRadius.circular(13),
-        border: harmful
-            ? Border.all(
-                color: Theme.of(
-                  context,
-                ).colorScheme.error.withValues(alpha: 0.32),
-              )
-            : null,
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: <Widget>[
-          Row(
-            children: <Widget>[
-              Text(
-                _chatClock.format(message.timestamp),
-                style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                  color: Theme.of(context).colorScheme.onSurfaceVariant,
-                ),
-              ),
-              const SizedBox(width: 7),
-              Expanded(
-                child: Text(
-                  message.user,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    color: usernameColor,
-                    fontWeight: FontWeight.w700,
-                  ),
-                ),
-              ),
-              if (message.isModerator)
-                const Icon(Icons.shield_outlined, size: 14),
-              if (harmful) ...<Widget>[
-                const SizedBox(width: 5),
-                Icon(
-                  Icons.warning_amber_rounded,
-                  color: Theme.of(context).colorScheme.error,
-                  size: 15,
-                ),
-              ],
-            ],
-          ),
-          const SizedBox(height: 5),
-          if (shouldMirror) ...<Widget>[
-            Row(
-              children: <Widget>[
-                const Icon(Icons.auto_awesome_rounded, size: 15),
-                const SizedBox(width: 6),
-                Text(
-                  'Protective Mirror',
-                  style: Theme.of(context).textTheme.labelMedium?.copyWith(
-                    fontWeight: FontWeight.w700,
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 5),
-            Text(message.softenedText!),
-            TextButton.icon(
-              onPressed: onReveal,
-              icon: const Icon(Icons.visibility_outlined, size: 15),
-              label: const Text('Reveal original'),
-            ),
-          ] else if (shouldHide) ...<Widget>[
-            Text(
-              'A high-confidence harmful message is hidden.',
-              style: Theme.of(context).textTheme.bodySmall,
-            ),
-            TextButton.icon(
-              onPressed: onReveal,
-              icon: const Icon(Icons.visibility_outlined, size: 15),
-              label: const Text('Show original'),
-            ),
-          ] else if (shouldBlur)
-            Text(
-              'Message blurred by your protective setting.',
-              style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                color: Theme.of(context).colorScheme.onSurfaceVariant,
-                fontStyle: FontStyle.italic,
-              ),
-            )
-          else if (shouldDim)
-            Text(
-              message.text,
-              style: TextStyle(
-                color: Theme.of(
-                  context,
-                ).colorScheme.onSurface.withValues(alpha: .35),
-              ),
-            )
-          else
-            Text(message.text),
-          if (shouldBlur)
-            TextButton.icon(
-              onPressed: onReveal,
-              icon: const Icon(Icons.visibility_outlined, size: 15),
-              label: const Text('Reveal message'),
-            ),
-          if (harmful &&
-              message.harmReason.isNotEmpty &&
-              (revealed || protectiveMode == ProtectiveMode.raw))
-            Padding(
-              padding: const EdgeInsets.only(top: 6),
-              child: Text(
-                'AI caution (${(message.harmConfidence * 100).round()}%): ${message.harmReason}',
-                style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                  color: Theme.of(context).colorScheme.error,
-                ),
-              ),
-            ),
-        ],
-      ),
-    );
-    return Semantics(label: 'Chat message from ${message.user}', child: body);
   }
 }

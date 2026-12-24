@@ -1,4 +1,9 @@
-# Dependency upgrade report
+# Historical dependency upgrade report
+
+This report describes the earlier July 2026 baseline. It is retained as history,
+not the current dependency inventory. The 0.3 studio change removes all three
+Gemma plugins and adds `flutter_tts 4.2.5`, `record 7.2.0`, `camera 0.12.2` and
+`battery_plus 7.1.2`. See `pubspec.yaml` and `pubspec.lock` for the current graph.
 
 The application now pins its direct runtime dependencies to the versions from
 the July 29, 2026 resolution supplied for this project.

@@ -21,7 +21,6 @@ Future<void> main() async {
         Platform.environment['TWITCH_FREEDOM_RENDERER'] ?? 'platform-default';
     final media =
         Platform.environment['TWITCH_FREEDOM_MEDIA_RENDERER'] ?? 'auto';
-    final ai = Platform.environment['TWITCH_FREEDOM_AI_RENDERER'] ?? 'auto';
     final gpu =
         Platform.environment['TWITCH_FREEDOM_GPU_AVAILABLE'] ?? 'unknown';
     final gl =
@@ -33,7 +32,7 @@ Future<void> main() async {
         Platform.environment['GDK_BACKEND'] ??
         'platform-default';
     stdout.writeln(
-      '[TwitchFreedom][Boot] Linux policy: ui=$renderer, media=$media, ai=$ai; '
+      '[TwitchFreedom][Boot] Linux policy: ui=$renderer, media=$media; '
       'gpu=$gpu, opengl=$gl, hwdec=$hwdec, display=$display. '
       'Override only when needed with TWITCH_FREEDOM_SOFTWARE=1 or '
       'TWITCH_FREEDOM_ACCELERATED_UI=1.',

@@ -16,10 +16,15 @@ void main() {
     return;
   }
   final violations = <String>[];
-  for (final entity in root.listSync(recursive: true).whereType<File>().where((File file) => file.path.endsWith('.dart'))) {
+  for (final entity
+      in root
+          .listSync(recursive: true)
+          .whereType<File>()
+          .where((File file) => file.path.endsWith('.dart'))) {
     final source = entity.readAsStringSync();
     for (final rule in forbidden) {
-      if (rule.hasMatch(source)) violations.add('${entity.path}: matched ${rule.pattern}');
+      if (rule.hasMatch(source))
+        violations.add('${entity.path}: matched ${rule.pattern}');
     }
   }
   if (violations.isNotEmpty) {

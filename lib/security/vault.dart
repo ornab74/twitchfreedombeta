@@ -610,15 +610,18 @@ final class VaultRepository {
   }
 
   Future<void> close() async {
-    _db?.close();
-    _db = null;
-    if (_vuk != null) _wipe(_vuk!);
-    for (final dek in _deks.values) {
-      _wipe(dek);
+    try {
+      _db?.close();
+    } finally {
+      _db = null;
+      if (_vuk != null) _wipe(_vuk!);
+      for (final dek in _deks.values) {
+        _wipe(dek);
+      }
+      _vuk = null;
+      _deks.clear();
+      _activeDekVersion = 0;
     }
-    _vuk = null;
-    _deks.clear();
-    _activeDekVersion = 0;
   }
 
   Future<void> destroyVault() async {

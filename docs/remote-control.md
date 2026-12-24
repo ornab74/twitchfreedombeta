@@ -1,0 +1,13 @@
+# Paired Twitch control
+
+Remote control is off at every launch. Connect the target phone to the intended Twitch channel, open Paired stream control, and enable reception for the session. The signed-in broadcaster can create a pairing for a numeric Twitch user ID. Transfer that pairing privately to the controller phone and import it there. Never transmit the pairing itself through Twitch chat or display it in a public overlay.
+
+The controller signs in to the assigned Twitch account and joins the same channel. Its current USERSTATE must indicate broadcaster or moderator status for the controls to become available. Each receiver independently checks the live message's immutable user-id, room-id and exact broadcaster/moderator badge, the paired device ID and target, an authenticated encrypted payload, an expiry window, and a durable increasing sequence. Display names do not grant authority. A shared-chat message from another room cannot control the current room.
+
+The transport uses the maintained `cryptography` library's AES-256-GCM with independent random nonces and a versioned associated-data label. Pairing keys and counters are encrypted by the existing local vault. Commands contain only a closed set of scene, mute, gain, overlay and stop actions. They cannot carry executable code, arbitrary settings, output URLs or credentials. Keys can be revoked on the target device; a fresh pairing is required after revocation.
+
+The app sends `!tf1` encrypted envelopes as ordinary Twitch chat messages after the user presses a control button. Public observers can see that an envelope was sent and can see its pairing identifier. They cannot use a moderator badge alone as authorization. Commands are omitted from this app's chat display, TTS and chat history, but Twitch and other chat clients still receive the ciphertext.
+
+The receiver stores its sequence before applying a command. This offers at-most-once application, not guaranteed delivery or a distributed transaction: a crash after persistence may lose that action. Twitch moderation, rate limits or network issues may also drop commands. The controller reports 'sent', never 'applied', without an application acknowledgement. Check the target device before relying on a scene change. This transport is unsuitable for frame-accurate switching; the authenticated cloud control API is preferable where available.
+
+The settings and controller interface deliberately require separate explicit pairing. Merely detecting an administrator never pairs a phone or exposes a credential. Live messages alone enter the control receiver; saved history and local chat echo are never executable input.
