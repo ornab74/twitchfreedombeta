@@ -132,11 +132,13 @@ jobs:
       - name: Install Debian 12 native toolchain
         run: |
           apt-get update
-          apt-get install -y --no-install-recommends git ca-certificates curl unzip xz-utils zip \
+          apt-get install -y --no-install-recommends git ca-certificates curl jq unzip xz-utils zip \
             python3 binutils build-essential clang cmake ninja-build pkg-config \
             libgtk-3-dev liblzma-dev libmpv-dev mpv ffmpeg libsecret-1-dev \
             libjsoncpp-dev espeak-ng pulseaudio-utils libgl1-mesa-dri xvfb xauth dbus-x11
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          for cmd in git curl jq unzip xz zip; do command -v "$cmd"; done
+          jq --version
           getconf GNU_LIBC_VERSION
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
