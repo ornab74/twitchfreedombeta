@@ -148,6 +148,14 @@ jobs:
           channel: stable
           flutter-version: 3.44.0
           cache: false
+      - name: Trust the installed Flutter SDK checkout
+        run: |
+          set -euo pipefail
+          sdk="$(dirname "$(dirname "$(readlink -f "$(command -v flutter)")")")"
+          test -d "$sdk/.git"
+          git config --global --add safe.directory "$sdk"
+          git -C "$sdk" rev-parse --show-toplevel
+          flutter --version
       - name: Clean build and test natively
         run: |
           flutter clean
